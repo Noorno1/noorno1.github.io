@@ -50,6 +50,7 @@ class Job:
 
 def run_job(case, kind: str, params: dict, fn):
     job = Job(case, kind, params)
+    case.autosave = True  # leads.csv / evidence.csv written after every new lead, not only at the end
     try:
         result = fn(job)
     except BaseException as e:  # noqa: BLE001 — record, then re-raise loudly

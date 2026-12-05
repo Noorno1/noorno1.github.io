@@ -140,6 +140,9 @@ class Case:
         self._load()
         self._dirty = False
         self._raw_cache: dict[str, str] = {}
+        # when True (set by jobs), leads.csv and evidence.csv are rewritten after every new lead or
+        # evidence row, so an interrupted run keeps everything found so far
+        self.autosave = False
 
     # -- creation
     @classmethod
@@ -201,8 +204,9 @@ class Case:
             w.writerow(r)
         return buf.getvalue()
 
-    def save(self):
-        self.recompute_statuses()
+    def save(self, recompute: bool = True):
+        if recompute:
+            self.recompute_statuses()
         rows = []
         for lead in sorted(self.leads.values(), key=lambda l: l.lead_id):
             d = asdict(lead)
@@ -298,7 +302,12 @@ class Case:
             lead.status = "needs-public-confirm"
         self.leads[lead.lead_id] = lead
         self._dirty = True
+        self._autosave()
         return lead
+
+    def _autosave(self):
+        if self.autosave:
+            self.save(recompute=False)
 
     def link(self, parent: str, child: str):
         if parent not in self.leads or child not in self.leads:
@@ -319,6 +328,7 @@ class Case:
         ev = Evidence(lead_id, url, tier_of(url), kind, raw.get("raw_file", ""), raw.get("sha256", ""),
                       raw.get("fetched_at", ""), self.clean(quote, url)[:400])
         self.evidence.append(ev)
+        self._autosave()
         return ev
 
     def evidence_for(self, lead_id: str) -> list[Evidence]:

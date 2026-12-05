@@ -496,14 +496,20 @@ def cross_signals(case, profiles: list[tuple[Profile, object]]) -> int:
     return n
 
 
-def run_handles(case, f: Fetcher, handles: list[str], parent_id: str, business_only: bool = False) -> dict:
+def run_handles(case, f: Fetcher, handles: list[str], parent_id: str, business_only: bool = False,
+                seconds_per_handle: float | None = None) -> dict:
+    import time
     profiles = []
     for u in handles:
         if not re.fullmatch(r"[A-Za-z0-9._-]{2,40}", u):
             continue
+        deadline = time.monotonic() + seconds_per_handle if seconds_per_handle else None
         for name, fn in HANDLE_ADAPTERS.items():
             if business_only and name not in BUSINESS_ADAPTERS:
                 continue
+            if deadline and time.monotonic() > deadline:
+                f.log("NOTE", f"platforms:{u}", "SKIP", 0, "", "per-handle time budget spent")
+                break
             res = fn(f, u)
             for p in (res if isinstance(res, list) else [res] if res else []):
                 profiles.append((p, add_profile(case, parent_id, p, f"platform:{name}")))

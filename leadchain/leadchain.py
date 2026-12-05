@@ -337,6 +337,10 @@ def main(argv=None):
             s.add_argument("--no-usernames", action="store_true")
             s.add_argument("--wmn-sites", type=int, default=0, help="limit WhatsMyName sites (0 = all)")
             s.add_argument("--maigret-top", type=int, default=300)
+            s.add_argument("--max-handles", type=int, default=config.MAX_HANDLES,
+                           help="usernames to sweep (default %(default)s)")
+            s.add_argument("--handle-seconds", type=float, default=config.HANDLE_SECONDS,
+                           help="time budget per username across all checkers (default %(default)s)")
         if name == "expand":
             s.add_argument("--depth", type=int, default=config.DEFAULT_DEPTH_CAP)
             s.add_argument("--budget", type=int, default=config.DEFAULT_BUDGET)
@@ -402,6 +406,9 @@ def main(argv=None):
     s.set_defaults(fn=cmd_list)
 
     a = p.parse_args(argv)
+    if getattr(a, "max_handles", None) is not None:
+        config.MAX_HANDLES = a.max_handles
+        config.HANDLE_SECONDS = a.handle_seconds
     try:
         a.fn(a)
     except GuardrailError as e:

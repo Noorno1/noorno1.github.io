@@ -20,6 +20,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
@@ -38,30 +39,57 @@ WMN_LOGIN_PROTECTED = {"instagram", "facebook", "linkedin"}  # profile content n
 
 
 # ---------------------------------------------------------------- usernames
-def candidate_usernames(case, name: str) -> list[str]:
+def linked_handles(case) -> list[str]:
+    """Handles that a source links to the subject: accounts listed on the subject's Wikidata item (taken from
+    an identity-matched article) or linked from an identity-matched page."""
+    out = []
+    for l in case.leads.values():
+        if l.type != "account" or l.status in ("dead", "namesake?"):
+            continue
+        if l.found_by != "wikidata:accounts" and not l.found_by.endswith(":links"):
+            continue
+        m = re.search(r"https?://[^/]+/(?:@|user/|u/|in/|profile/)?([A-Za-z0-9._-]{3,30})/?$", l.source_url or "")
+        if m and m.group(1).lower() not in ("home", "about", "share", "intent") and m.group(1) not in out:
+            out.append(m.group(1))
+    return out
+
+
+def candidate_usernames(case, name: str, cap: int | None = None) -> list[str]:
+    """Usernames to probe, at most `cap` (default config.MAX_HANDLES = 3): the ones the user supplied, then
+    handles a source links to the subject, then guesses from the name (firstlast, first.last, ...).
+    Guesses are skipped for very common names: such handles almost always belong to someone else."""
+    cap = config.MAX_HANDLES if cap is None else cap
     known = list(case.subject.get("usernames", []))
+    guessed = []
     if case.profile == "sales-prospect":
         biz = (case.meta.get("business") or {}).get("name", "")
         dom = (case.meta.get("business") or {}).get("domain", "")
         base = re.sub(r"[^a-z0-9]", "", biz.lower())
-        cands = known + [base, dom.split(".")[0] if dom else ""]
+        guessed = [base, dom.split(".")[0] if dom else ""]
+        linked = []
     else:
+        from common_names import is_common
         from intl import fold
+        linked = linked_handles(case)
         parts = [re.sub(r"[^a-z]", "", fold(p)) for p in name.split()]
         parts = [p for p in parts if p]
-        cands = known
         if len(parts) >= 2:
             f, l = parts[0], parts[-1]
-            cands += [f + l, f"{f}.{l}", f"{f}_{l}", f[0] + l]
+            guessed = [f + l, f"{f}.{l}", f"{f}_{l}", f[0] + l]
+        if guessed and is_common(name):
+            case.meta["handle_note"] = (f"'{name}' is a very common name: guessed usernames "
+                                        f"({', '.join(guessed)}) were not probed; only supplied or source-linked "
+                                        f"handles were.")
+            guessed = []
     out = []
-    for c in cands:
+    for c in known + linked + guessed:
         if c and c not in out and 3 <= len(c) <= 30:
             out.append(c)
-    return out
+    return out[:cap]
 
 
 def wmn_check(case, f: Fetcher, username: str, parent_id: str, max_sites: int = 0,
-              workers: int = 6) -> list:
+              workers: int = 6, deadline: float | None = None) -> list:
     data = json.loads(config.WMN_DATA.read_text())
     sites = [s for s in data["sites"] if s.get("cat") not in SKIP_CATS and "post_body" not in s
              and not s.get("valid") is False]
@@ -71,6 +99,8 @@ def wmn_check(case, f: Fetcher, username: str, parent_id: str, max_sites: int = 
         sites = sites[:max_sites]
 
     def probe(site):
+        if deadline and time.monotonic() > deadline:
+            return None  # this handle's time budget is spent
         url = site["uri_check"].replace("{account}", urllib.parse.quote(username))
         try:
             check_url(url)
@@ -96,7 +126,8 @@ def wmn_check(case, f: Fetcher, username: str, parent_id: str, max_sites: int = 
     return leads
 
 
-def sherlock_check(case, f: Fetcher, username: str, parent_id: str, max_sites: int = 0, workers: int = 6) -> list:
+def sherlock_check(case, f: Fetcher, username: str, parent_id: str, max_sites: int = 0, workers: int = 6,
+                   deadline: float | None = None) -> list:
     """Sherlock's site list (MIT), checked through LeadChain's own fetcher."""
     import glob
     paths = glob.glob(str(config.VENV_DIR / "lib" / "python3*" / "site-packages" / "sherlock_project" / "resources" / "data.json"))
@@ -113,6 +144,8 @@ def sherlock_check(case, f: Fetcher, username: str, parent_id: str, max_sites: i
         sites = sites[:max_sites]
 
     def probe(item):
+        if deadline and time.monotonic() > deadline:
+            return None
         name, s = item
         url = (s.get("urlProbe") or s["url"]).replace("{}", urllib.parse.quote(username))
         try:
@@ -188,7 +221,8 @@ def maigret_filtered_db(case, f: Fetcher, username: str, top: int = 300) -> str 
     return str(out)
 
 
-def maigret_check(case, f: Fetcher, username: str, parent_id: str, top: int = 300) -> list:
+def maigret_check(case, f: Fetcher, username: str, parent_id: str, top: int = 300,
+                  deadline: float | None = None) -> list:
     exe = _maigret_bin()
     if not exe:
         f.log("NOTE", "maigret", "SKIP", 0, "", "maigret not installed in venv")
@@ -204,8 +238,12 @@ def maigret_check(case, f: Fetcher, username: str, parent_id: str, top: int = 30
     import os
     if os.environ.get("HTTPS_PROXY"):
         cmd += ["--proxy", os.environ["HTTPS_PROXY"]]
+    left = 900 if deadline is None else int(deadline - time.monotonic())
+    if left < 10:
+        f.log("RUN", "maigret", "SKIP", 0, "", f"{username}: per-handle time budget spent")
+        return []
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=min(900, left))
     except subprocess.TimeoutExpired:
         f.log("RUN", "maigret", "TIMEOUT", 0, "", username)
         return []
@@ -390,18 +428,24 @@ def run(case, f: Fetcher, llm, person: str | None = None, parent_id: str | None 
     ref_name = (case.meta.get("business") or {}).get("name") if case.profile == "sales-prospect" else person
     stats["reference"] = len(reference(case, f, llm, ref_name or person, fp.lead_id))
     import platforms
-    handles = candidate_usernames(case, person)
-    stats["platforms"] = platforms.run_handles(case, f, handles, fp.lead_id,
-                                               business_only=case.profile == "sales-prospect")
     # only Wikidata items linked from an identity-matched article (never a name search: namesakes)
     qids = sorted(set(case.meta.get("wikidata_qids", [])))
     stats["name_sources"] = platforms.run_names(case, f, llm, person, fp.lead_id, wikidata_ids=qids)
+    handles = candidate_usernames(case, person)  # after Wikidata, so source-linked handles come first
+    stats["handles"] = handles
+    if case.meta.get("handle_note"):
+        stats["handle_note"] = case.meta["handle_note"]
+    stats["platforms"] = platforms.run_handles(case, f, handles, fp.lead_id,
+                                               business_only=case.profile == "sales-prospect",
+                                               seconds_per_handle=config.HANDLE_SECONDS)
     if usernames:
         n = 0
         for u in handles:
-            n += len(wmn_check(case, f, u, fp.lead_id, max_sites=wmn_sites))
-            n += len(sherlock_check(case, f, u, fp.lead_id, max_sites=wmn_sites))
-            n += len(maigret_check(case, f, u, fp.lead_id, top=maigret_top))
+            deadline = time.monotonic() + config.HANDLE_SECONDS
+            n += len(wmn_check(case, f, u, fp.lead_id, max_sites=wmn_sites, deadline=deadline))
+            n += len(sherlock_check(case, f, u, fp.lead_id, max_sites=wmn_sites, deadline=deadline))
+            n += len(maigret_check(case, f, u, fp.lead_id, top=maigret_top, deadline=deadline))
+            case.save(recompute=False)
         stats["accounts"] = n
     stats["signals"] = confirm_accounts(case, f)
     return stats

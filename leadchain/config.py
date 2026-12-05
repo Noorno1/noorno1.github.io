@@ -63,3 +63,6 @@ COMPANIES_HOUSE_KEY = _get("keys", "companies_house", "COMPANIES_HOUSE_KEY", "")
 
 DEFAULT_DEPTH_CAP = int(_get("expand", "depth_cap", "LEADCHAIN_DEPTH", 4))
 DEFAULT_BUDGET = int(_get("expand", "budget", "LEADCHAIN_BUDGET", 60))
+# username sweeps: at most this many handles, each with this many seconds across all checkers
+MAX_HANDLES = int(_get("expand", "max_handles", "LEADCHAIN_MAX_HANDLES", 3))
+HANDLE_SECONDS = float(_get("expand", "seconds_per_handle", "LEADCHAIN_HANDLE_SECONDS", 90))
