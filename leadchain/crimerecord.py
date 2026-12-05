@@ -31,6 +31,7 @@ from extract import find_dates, mentions, parse_date, sentences
 from guardrails import GuardrailError, check_url
 from image_provenance import hashes_from_bytes
 from ingest import fetch_with_archive, ingest_url
+import identity
 from intl import country, fold
 from net import FetchRefused, Fetcher
 from sources import ddg_search, gdelt_articles
@@ -68,56 +69,12 @@ FEDERAL_PD = {"fbi.gov", "justice.gov", "usmarshals.gov", "bop.gov", "ice.gov", 
 
 # ---------------------------------------------------------------- identity matching
 def subject_identifiers(case) -> dict:
-    s = case.subject
-    loc_tokens = [fold(t).strip() for t in re.split(r"[,/;]", s.get("location", "")) if len(t.strip()) > 2]
-    c = country(s.get("country"))
-    if c:
-        loc_tokens.append(fold(c["name"]))
-    born = None
-    if s.get("dob"):
-        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%Y"):
-            try:
-                born = datetime.strptime(s["dob"], fmt).date()
-                break
-            except ValueError:
-                pass
-    age_range = None
-    m = re.match(r"\s*(\d{1,3})\s*[-–]\s*(\d{1,3})\s*$", s.get("age_range", "") or "")
-    if m:
-        age_range = (int(m.group(1)), int(m.group(2)))
-    return {"names": [s["name"]] + s.get("aliases", []), "loc": loc_tokens, "born": born, "age_range": age_range,
-            "dob_text": s.get("dob", "")}
+    return identity.subject_identifiers(case)
 
 
-def _age_ok(ids, age: int, when: date | None) -> bool | None:
-    if ids["born"]:
-        ref = when or date.today()
-        expected = ref.year - ids["born"].year - ((ref.month, ref.day) < (ids["born"].month, ids["born"].day))
-        return abs(expected - age) <= (1 if when else 15)
-    if ids["age_range"]:
-        lo, hi = ids["age_range"]
-        return lo - 15 <= age <= hi + 1  # range is "now"; events may be years old
-    return None
-
-
-def identity_match(ids, text: str, when: date | None = None) -> tuple[str, list[str]]:
-    """Returns ('matched'|'namesake?'|'mismatch', reasons)."""
-    t = fold(text)
-    if not mentions(text, ids["names"]):
-        return "mismatch", ["name not found"]
-    reasons = ["full name"]
-    if any(tok and re.search(r"\b" + re.escape(tok) + r"\b", t) for tok in ids["loc"]):
-        reasons.append("location")
-    if ids["dob_text"] and fold(ids["dob_text"]) in t:
-        reasons.append("date of birth")
-    ages = [int(a or b) for a, b in AGE_RE.findall(text) if (a or b)]
-    if ages:
-        oks = [_age_ok(ids, a, when) for a in ages]
-        if any(o is True for o in oks):
-            reasons.append("age")
-        elif oks and all(o is False for o in oks):
-            return "mismatch", reasons + [f"age {ages[0]} does not fit"]
-    return ("matched" if len(reasons) >= 2 else "namesake?"), reasons
+def identity_match(ids, text: str, when: date | None = None, url: str = "") -> tuple[str, list[str]]:
+    """Returns ('matched'|'namesake?'|'mismatch', reasons). See identity.py for the rule."""
+    return identity.assess(ids, text, when, url)
 
 
 # ---------------------------------------------------------------- event extraction
@@ -243,15 +200,18 @@ def bop_inmate(case, f: Fetcher, parent_id: str) -> list:
     out = []
     for x in rows[:10]:
         age = int(x.get("age") or 0)
-        ok = _age_ok(ids, age, None) if age else None
-        status = "matched" if ok else ("mismatch" if ok is False else "namesake?")
-        if status == "mismatch":
+        # BOP lists the age NOW: compare with the age the date of birth gives today (±1)
+        ok = identity.current_age_fits(ids, age) if age else None
+        if ok is False:
             continue
+        status = "matched" if ok else "namesake?"
+        why = [f"age {age} fits the date of birth now"] if ok else ["name only (no date of birth or age to compare)"]
         rel = x.get("actRelDate") or x.get("projRelDate") or ""
         lead = case.add_lead("document", f"Federal Bureau of Prisons: {x.get('nameFirst')} {x.get('nameLast')}, age {age}, "
                              f"register no. {x.get('inmateNum')}, {x.get('faclName') or 'facility not listed'}; "
                              f"release {rel or 'not listed'} — identity {status}", [parent_id],
-                             source_url="https://www.bop.gov/inmateloc/", found_by="record:bop", confidence=0.6 if ok else 0.3)
+                             source_url="https://www.bop.gov/inmateloc/", found_by="record:bop", confidence=0.6 if ok else 0.3,
+                             notes=identity.note(status, ["full name"] + why))
         case.add_evidence(lead.lead_id, r.url, "source", r.raw, quote=f"{x.get('nameFirst')} {x.get('nameLast')} {x.get('inmateNum')}").tier = "T1"
         out.append(lead)
     return out
@@ -322,7 +282,7 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
             if r is not None:
                 case.add_evidence(lead.lead_id, r.url, "source", r.raw, quote=r.title)
                 text = r.raw.get("main") or r.raw.get("text", "")
-                status, why = identity_match(ids, text)
+                status, why = identity_match(ids, text, url=url)
                 agency = re.search(r"(?i)((?:[A-Z][\w.'-]+\s){1,4}(?:County )?(?:Sheriff'?s? Office|Police Department|Jail|Detention Center|Department of Corrections))", text)
                 lead.notes += f" | identity {status} ({', '.join(why)})"
                 if agency:
@@ -336,7 +296,7 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
             continue
         raw_path = next((case.dir / e.raw_file for e in case.evidence_for(doc.lead_id) if e.raw_file), None)
         text = raw_path.read_text(encoding="utf-8", errors="replace").split("\n---\n", 1)[-1] if raw_path and raw_path.exists() else ""
-        status, why = identity_match(ids, text)
+        status, why = identity_match(ids, text, url=url)
         doc.notes += f" | identity {status} ({', '.join(why)})"
         if status == "mismatch":
             doc.status = "dead"
@@ -382,6 +342,7 @@ def _events(case):
         if l.found_by != "record:event":
             continue
         kv = dict(x.split("=", 1) for x in l.notes.split("; ") if "=" in x)
+        kv["identity"] = identity.parse_note(l.notes) or kv.get("identity", "")
         rows.append((l, kv))
     return rows
 
@@ -401,6 +362,8 @@ def record_digest(case) -> dict:
     rows = _events(case)
     matched = [(l, kv) for l, kv in rows if kv.get("identity") == "matched" and l.status == "verified"]
     unconf = [(l, kv) for l, kv in rows if (l, kv) not in matched]
+    namesake = [(l, kv) for l, kv in unconf if kv.get("identity") != "matched"]
+    pending = [(l, kv) for l, kv in unconf if kv.get("identity") == "matched"]
     merged: "OrderedDict[tuple, dict]" = OrderedDict()
     for l, kv in sorted(matched, key=lambda x: (x[1].get("when") or "9999", x[0].lead_id)):
         key = (kv.get("event"), kv.get("when", "")[:7], " ".join(kv.get("what", "").lower().split()[:4]))
@@ -423,7 +386,8 @@ def record_digest(case) -> dict:
         status = "Wanted (public notice). Not a conviction."
     else:
         status = "No matched record found in the sources searched. This does not prove there is no record."
-    return {"status": status, "merged": merged, "unconfirmed": unconf, "ids": subject_identifiers(case),
+    return {"status": status, "merged": merged, "unconfirmed": unconf, "namesakes": namesake, "pending": pending,
+            "ids": subject_identifiers(case), "verified_events": len(matched),
             "searched": bool(rows) or any(l.found_by.startswith("record") for l in case.leads.values())}
 
 
@@ -431,13 +395,14 @@ def write_sheet(case, llm=None):
     name = case.subject["name"]
     dg = record_digest(case)
     ids, merged, unconf, status = dg["ids"], dg["merged"], dg["unconfirmed"], dg["status"]
-    have_ids = [k for k, v in (("date of birth / age", ids["born"] or ids["age_range"]), ("location", ids["loc"])) if v]
+    have_ids = [k for k, v in (("date of birth / age", ids["born"] or ids["birth_year"] or ids["age_range"]),
+                               ("location", ids["loc"]), ("case number", ids.get("case_numbers"))) if v]
     L = [f"# Criminal-record sheet: {name}", "",
          f"Generated {now_iso()} by LeadChain. Aliases: {', '.join(case.subject.get('aliases', [])) or 'none'}. "
          f"Identifiers used to rule out namesakes: {', '.join(have_ids) or 'none (add --dob or --age-range and --location)'}.", "",
          f"**Status:** {status}", "",
-         "A source is counted only if it names this person and agrees on at least one more identifier "
-         "(age or date of birth, or location). Record facts come from court, government and established news "
+         "A source is counted only if it names this person in full and agrees on at least one more identifier "
+         "(date of birth, age at the source's date, location or case number). Record facts come from court, government and established news "
          "sources only. Juvenile records are excluded.", ""]
     L += ["## Record events", ""]
     if merged:
@@ -473,11 +438,21 @@ def write_sheet(case, llm=None):
                 L.append(f"  - {c.summary}")
     if not agg:
         L.append("_None found._")
-    L += ["", "## Possible namesakes and unconfirmed events", ""]
-    for l, kv in unconf[:30]:
+    L += ["", "## Matched to the subject but not yet verified", ""]
+    for l, kv in dg["pending"][:30]:
         L.append(f"- {EVENT_LABEL.get(kv.get('event'), kv.get('event'))}: “{l.summary[:200]}” "
-                 f"({l.source_tier}, {kv.get('identity')}, {l.status}) <{l.source_url}>")
-    if not unconf:
+                 f"({l.source_tier}, {l.status}) <{l.source_url}>")
+    if not dg["pending"]:
+        L.append("_None._")
+    L += ["", "## Possible namesakes (not this person)", "",
+          "Same name, but no date of birth, age, location or case number agrees. Not counted.", ""]
+    for l, kv in dg["namesakes"][:30]:
+        L.append(f"- {EVENT_LABEL.get(kv.get('event'), kv.get('event'))}: “{l.summary[:200]}” "
+                 f"({l.source_tier}, identity {kv.get('identity') or 'not checked'}) <{l.source_url}>")
+    others = [l for l in case.leads.values() if l.status == "namesake?" and l.found_by != "record:event"]
+    for l in sorted(others, key=lambda x: x.lead_id)[:30]:
+        L.append(f"- {l.summary[:200]} ({l.source_tier}, {l.found_by}) <{l.source_url}>")
+    if not dg["namesakes"] and not others:
         L.append("_None._")
     L += ["", "## All sources (proof)", "", "| Lead | Tier | Source | Saved copy | SHA-256 | Fetched |", "|---|---|---|---|---|---|"]
     rec_ids = {l.lead_id for l in case.leads.values() if l.found_by.startswith("record") or l.found_by in

@@ -46,7 +46,7 @@ def cmd_new_case(a):
                     usernames=a.username or [], dob=a.dob or "", age_range=a.age_range or "",
                     location=a.location or "", employer=a.employer or "", role=a.role or "",
                     company=a.company or "", domain=a.domain or "", slug=a.slug or "",
-                    country=a.country or "")
+                    country=a.country or "", case_numbers=a.case_number or [])
     import intl
     cc = c.subject.get("country")
     print(f"created case {c.slug} at {c.dir} (country: {intl.COUNTRIES[cc]['name'] if cc else 'not set — add --country for local sources'})")
@@ -236,11 +236,15 @@ def cmd_lookup(a):
         if a.country:
             import intl
             c.meta["subject"]["country"] = intl.resolve(a.country) or c.meta["subject"].get("country", "")
+        for n in a.case_number or []:
+            c.meta["subject"].setdefault("case_numbers", [])
+            if n not in c.meta["subject"]["case_numbers"]:
+                c.meta["subject"]["case_numbers"].append(n)
         c.save()
     except FileNotFoundError:
         c = Case.create(a.name, "crime", case_name=f"{a.name}: record lookup", aliases=a.alias or [], dob=a.dob or "",
                         age_range=a.age_range or "", location=a.location or "", role="unknown", slug=slug,
-                        country=a.country or "")
+                        country=a.country or "", case_numbers=a.case_number or [])
     print(f"case {c.slug} — searching records for {a.name}…", file=sys.stderr)
     res = _record_job(c, _llm(a), a.budget)
     role = res.get("suggested_role")
@@ -264,7 +268,8 @@ def cmd_list(a):
     for s in list_cases():
         c = Case(s)
         v = sum(1 for l in c.leads.values() if l.status == "verified")
-        print(f"{s:40} {c.profile:16} leads={len(c.leads):4} verified={v}")
+        ns = sum(1 for l in c.leads.values() if l.status == "namesake?")
+        print(f"{s:40} {c.profile:16} leads={len(c.leads):4} verified={v} namesakes={ns}")
 
 
 def main(argv=None):
@@ -288,6 +293,7 @@ def main(argv=None):
     s.add_argument("--company")
     s.add_argument("--domain")
     s.add_argument("--photo", help="photo for reverse-image provenance only")
+    s.add_argument("--case-number", action="append", help="known court case number (an identity anchor), repeatable")
     s.add_argument("--slug")
     s.set_defaults(fn=cmd_new_case)
 
@@ -368,6 +374,7 @@ def main(argv=None):
     s.add_argument("--age-range", help="e.g. 30-40")
     s.add_argument("--location", help="city, state/region, country")
     s.add_argument("--country")
+    s.add_argument("--case-number", action="append", help="known court case number (an identity anchor), repeatable")
     s.add_argument("--slug")
     s.add_argument("--budget", type=int, default=40, help="max pages fetched")
     s.add_argument("--footprint", action="store_true",

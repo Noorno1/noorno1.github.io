@@ -21,9 +21,18 @@ FACT_TYPES = ("claim", "date", "place", "company", "person")
 def is_fact(lead) -> bool:
     """A lead that may be reported as a fact. Record events count only when the identity matched the subject:
     a verified article about a namesake is still about someone else."""
-    if lead.type not in FACT_TYPES:
+    if lead.type not in FACT_TYPES or lead.status == "namesake?":
         return False
-    return not (lead.found_by == "record:event" and "identity=matched" not in lead.notes)
+    from identity import parse_note
+    ident = parse_note(lead.notes)
+    if ident and ident != "matched":
+        return False
+    return not (lead.found_by == "record:event" and ident != "matched")
+
+
+def namesakes(case) -> list:
+    """Leads whose source names someone with the subject's name but no second identifier: not this person."""
+    return sorted((l for l in case.leads.values() if l.status == "namesake?"), key=lambda l: l.lead_id)
 
 
 def _best_source(case, lead):
@@ -72,9 +81,13 @@ def build(case) -> str:
          f"- Profile: **{m['profile']}** · Subject: **{m['subject']['name']}** ({m['subject'].get('role')})",
          f"- Generated: {now_iso()} · Leads: {len(leads)} · Verified: {len(verified)} · "
          f"Open: {len(by_status['open'])} · Dead: {len(by_status['dead'])} · "
-         f"Needs public confirmation: {len(by_status['needs-public-confirm'])}",
+         f"Needs public confirmation: {len(by_status['needs-public-confirm'])} · "
+         f"Possible namesakes: {len(by_status['namesake?'])}",
          "- Verification rule: a fetched T1 (court/government) or T2 (established news) source, or two independent "
          "T3 sources. Raw page text for every source is in `raw/` with its SHA-256 and fetch time.",
+         "- Identity rule (crime profile): a source counts only if it names the subject in full AND agrees on a "
+         "date of birth, an age at the source's date, a location or a case number. Name-only sources are listed "
+         "under \"Possible namesakes (not this person)\" and never verified.",
          "- Personal phone numbers, emails, home addresses and protected names (minors, relatives) are redacted.", ""]
     if m.get("protected"):
         L += ["> Protected people on this case (no footprint, T1/T2 coverage only): " +
@@ -113,6 +126,15 @@ def build(case) -> str:
     for l in sorted(by_status["open"] + by_status["expanding"], key=lambda x: (-float(x.confidence), x.lead_id))[:80]:
         L.append(f"- `{l.lead_id}` {l.type} · {l.source_tier} · conf {float(l.confidence):.2f} — "
                  f"{l.summary[:160]} {('<' + l.source_url + '>') if l.source_url else ''}")
+    L += ["", "## Possible namesakes (not this person)", "",
+          "These sources name someone called the same as the subject but agree on nothing else (no date of birth, "
+          "age, location or case number). Do not use them.", ""]
+    for l in namesakes(case)[:80]:
+        why = re.search(r"identity[= ]namesake\?\s*(\([^)]*\))?", l.notes)
+        L.append(f"- `{l.lead_id}` {l.type} · {l.source_tier} — {l.summary[:160]} "
+                 f"{('<' + l.source_url + '>') if l.source_url else ''}{(' ' + why.group(1)) if why and why.group(1) else ''}")
+    if not by_status["namesake?"]:
+        L.append("_None._")
     L += ["", "## Dead ends", ""]
     for l in by_status["dead"][:80]:
         L.append(f"- `{l.lead_id}` {l.summary[:140]} — {l.notes[-80:]}")

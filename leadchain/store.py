@@ -4,6 +4,11 @@ Rules enforced here:
   * T4 leads are always needs-public-confirm.
   * A lead is verified only with fetched evidence from a T1/T2 source, or
     from two independent (different registered domain) T3 sources.
+  * Crime profile: a lead found by an automated name search is verified only
+    when its source is identity-MATCHED (full name + DOB/age/location/case
+    number, see identity.py). Name-only sources get status "namesake?" and
+    are listed as "Possible namesakes (not this person)"; contradicted ones
+    are "dead".
   * An account lead also needs a second signal (cross-link, bio match or
     same profile-image hash) before it can be verified.
   * Files are backed up (name.bak-YYYYMMDD-HHMM) before they are changed.
@@ -28,7 +33,12 @@ LEAD_COLUMNS = ["lead_id", "parent_ids", "case", "type", "summary", "source_url"
                 "status", "confidence", "found_by", "depth", "created_at", "notes"]
 EVIDENCE_COLUMNS = ["lead_id", "url", "tier", "kind", "raw_file", "raw_sha256", "fetched_at", "quote"]
 TYPES = {"person", "account", "post", "mention", "document", "media", "place", "date", "claim", "company"}
-STATUSES = {"open", "expanding", "verified", "dead", "needs-public-confirm"}
+STATUSES = {"open", "expanding", "verified", "dead", "needs-public-confirm", "namesake?"}
+# automated subject searches whose hits must pass the identity gate (crime profile)
+AUTO_SOURCES = ("record:", "courtlistener", "fbi", "interpol", "un-sanctions", "uk-caselaw", "doj", "ddg", "gdelt",
+                "news", "rss", "wikipedia", "wikidata", "wayback", "internet-archive", "chronicling-america", "commons",
+                "name:", "footprint", "state:", "cdoc")
+GATED_TYPES = {"claim", "document", "mention", "media"}
 PROFILES = {"crime", "sales-prospect", "client-research"}
 
 
@@ -124,13 +134,14 @@ class Case:
         self.evidence: list[Evidence] = []
         self._load()
         self._dirty = False
+        self._raw_cache: dict[str, str] = {}
 
     # -- creation
     @classmethod
     def create(cls, name: str, profile: str, case_name: str = "", aliases=(), usernames=(),
                dob: str = "", age_range: str = "", location: str = "", employer: str = "",
                role: str = "", company: str = "", domain: str = "", slug: str = "",
-               base: Path | None = None, country: str = "") -> "Case":
+               base: Path | None = None, country: str = "", case_numbers=()) -> "Case":
         if profile not in PROFILES:
             raise ValueError(f"profile must be one of {sorted(PROFILES)}")
         base = Path(base or config.CASES_DIR)
@@ -148,7 +159,8 @@ class Case:
             "slug": slug, "case_name": case_name or name, "profile": profile, "created_at": now_iso(),
             "subject": {"name": name, "aliases": list(aliases), "usernames": list(usernames),
                         "dob": dob, "age_range": age_range, "location": location,
-                        "employer": employer, "role": role, "country": cc},
+                        "employer": employer, "role": role, "country": cc,
+                        "case_numbers": [x for x in case_numbers if x]},
             "business": {"name": company, "domain": domain},
             "people": [], "protected": [], "photos": [],
         }
@@ -308,6 +320,44 @@ class Case:
         return [e for e in self.evidence if e.lead_id == lead_id]
 
     # -- verification rule
+    # -- identity gate
+    def _raw_text(self, lead: Lead) -> str:
+        out = []
+        for e in self.evidence_for(lead.lead_id):
+            if not e.raw_file:
+                continue
+            if e.raw_file not in self._raw_cache:
+                p = self.dir / e.raw_file
+                txt = p.read_text(encoding="utf-8", errors="replace").split("\n---\n", 1)[-1] if p.exists() else ""
+                self._raw_cache[e.raw_file] = txt.split("=== MAIN ARTICLE TEXT ===", 1)[-1] if txt else ""
+            out.append(self._raw_cache[e.raw_file])
+        return "\n".join(x for x in out if x)
+
+    def identity_of(self, lead: Lead) -> str | None:
+        """'matched' | 'namesake?' | 'mismatch' | 'unconfirmed', or None when the gate does not apply."""
+        if self.profile != "crime":
+            return None
+        tag = __import__("identity").parse_note(lead.notes)
+        if tag:
+            return tag
+        if lead.type not in GATED_TYPES or not lead.found_by.startswith(AUTO_SOURCES):
+            return None
+        for pid in lead.parents:  # claims inherit the verdict on the document they came from
+            p = self.leads.get(pid)
+            if p is not None and p.type == "document":
+                t = __import__("identity").parse_note(p.notes)
+                if t:
+                    return t
+        if not any(e.raw_sha256 for e in self.evidence_for(lead.lead_id)):
+            return "unconfirmed"  # nothing fetched yet: decide later
+        import identity
+        text = self._raw_text(lead)
+        if not text:
+            return "unconfirmed"
+        st, why = identity.page_verdict(identity.subject_identifiers(self), text, url=lead.source_url)
+        lead.notes = (lead.notes + "; " if lead.notes else "") + identity.note(st, why)
+        return st
+
     def verification_basis(self, lead: Lead) -> tuple[bool, str]:
         evs = [e for e in self.evidence_for(lead.lead_id) if e.raw_sha256]
         if lead.source_tier == "T4":
@@ -323,6 +373,12 @@ class Case:
                 return False, "username match only: needs a second signal (cross-link, bio match, image hash)"
             ok = ok or (len(t3_domains) >= 1 and len({registered_domain(s.url) for s in signals} - t3_domains) >= 1)
             basis += f"; {len(signals)} confirming signal(s)"
+        ident = self.identity_of(lead) if evs else None
+        if ident is not None and ident != "matched":
+            return False, (f"identity {ident}: the source does not match the subject's full name plus a date of "
+                           f"birth, age, location or case number")
+        if ident == "matched":
+            basis += "; identity matched"
         return ok, basis
 
     def recompute_statuses(self):
@@ -331,6 +387,15 @@ class Case:
                 lead.status = "needs-public-confirm"
                 continue
             if lead.status == "dead":
+                continue
+            ident = self.identity_of(lead) if any(e.raw_sha256 for e in self.evidence_for(lead.lead_id)) \
+                or __import__("identity").parse_note(lead.notes) else None
+            if ident == "mismatch":
+                lead.status = "dead"
+                continue
+            if ident == "namesake?":
+                lead.status = "namesake?"
+                lead.confidence = min(float(lead.confidence), 0.3)
                 continue
             ok, _ = self.verification_basis(lead)
             if ok and lead.status in ("open", "expanding", "verified"):

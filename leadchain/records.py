@@ -10,6 +10,7 @@ from __future__ import annotations
 import urllib.parse
 
 import config
+import identity
 from guardrails import GuardrailError
 from ingest import ingest_url
 from net import FetchRefused, Fetcher
@@ -37,6 +38,20 @@ def _soft_get(f: Fetcher, url, **kw):
         return None
 
 
+def _ident(case, text: str, when: str = "") -> str:
+    """Identity verdict for ONE API result (never the whole response, which lists other people too)."""
+    if case.profile != "crime":
+        return ""
+    from datetime import date
+    d = None
+    try:
+        d = date.fromisoformat((when or "")[:10]) if when else None
+    except ValueError:
+        pass
+    st, why = identity.assess(identity.subject_identifiers(case), text, d)
+    return identity.note(st, why)
+
+
 def courtlistener(case, f: Fetcher, llm, name: str, parent_id: str, limit: int = 10) -> list:
     headers = {"Authorization": f"Token {config.COURTLISTENER_TOKEN}"} if config.COURTLISTENER_TOKEN else None
     leads = []
@@ -59,8 +74,11 @@ def courtlistener(case, f: Fetcher, llm, name: str, parent_id: str, limit: int =
             rel, sc, _ = llm.judge(name, case.meta.get("case_name", ""), f"{title} {court} {hit.get('snippet', '')}")
             if not rel:
                 continue
+            court_name = hit.get("court") or ""
             lead = case.add_lead("document", f"CourtListener {label}: {title} ({court}, {date})", [parent_id],
-                                 source_url=url, found_by="courtlistener", confidence=0.6)
+                                 source_url=url, found_by="courtlistener", confidence=0.6,
+                                 notes=_ident(case, f"{title}. {court_name}. {hit.get('snippet', '')} "
+                                                    f"{hit.get('docketNumber', '')}", date))
             case.add_evidence(lead.lead_id, r.url, "source", r.raw, quote=f"{title} {court} {date}")
             leads.append(lead)
     return leads
@@ -100,7 +118,10 @@ def fbi_wanted(case, f: Fetcher, llm, name: str, parent_id: str) -> list:
         rel, sc, _ = llm.judge(name, "", f"{it.get('title')} {it.get('description', '')}")
         if rel:
             lead = case.add_lead("document", f"FBI public page: {it.get('title')} — {it.get('description', '')[:150]}",
-                                 [parent_id], source_url=it.get("url", ""), found_by="fbi", confidence=0.7)
+                                 [parent_id], source_url=it.get("url", ""), found_by="fbi", confidence=0.7,
+                                 notes=_ident(case, f"{it.get('title')}. {it.get('description', '')} "
+                                                    f"{' '.join(it.get('dates_of_birth_used') or [])} "
+                                                    f"{it.get('place_of_birth') or ''} {it.get('field_offices') or ''}"))
             case.add_evidence(lead.lead_id, r.url, "source", r.raw, quote=it.get("title", ""))
             leads.append(lead)
     return leads
@@ -199,7 +220,8 @@ def interpol_red(case, f: Fetcher, llm, name: str, parent_id: str) -> list:
                              f"nationality {', '.join(n.get('nationalities') or [])}", [parent_id], source_url=url,
                              found_by="interpol", confidence=0.5,
                              notes=f"api={n.get('_links', {}).get('self', {}).get('href', '')}; "
-                                   f"image={n.get('_links', {}).get('thumbnail', {}).get('href', '')}")
+                                   f"image={n.get('_links', {}).get('thumbnail', {}).get('href', '')}; "
+                                   + _ident(case, f"{full}, born {(n.get('date_of_birth') or '').replace('/', '-')}"))
         ev = case.add_evidence(lead.lead_id, r.url, "source", r.raw, quote=full)
         ev.tier = "T1"
         leads.append(lead)
@@ -228,7 +250,9 @@ def un_sanctions(case, f: Fetcher, llm, name: str, parent_id: str) -> list:
                 lead = case.add_lead("document", f"UN sanctions list {ref}: {names} — listed {el.findtext('LISTED_ON') or '?'}; "
                                      f"{(el.findtext('COMMENTS1') or '')[:200]}", [parent_id],
                                      source_url="https://main.un.org/securitycouncil/en/content/un-sc-consolidated-list",
-                                     found_by="un-sanctions", confidence=0.5)
+                                     found_by="un-sanctions", confidence=0.5,
+                                     notes=_ident(case, f"{names}. born {el.findtext('.//INDIVIDUAL_DATE_OF_BIRTH/DATE') or ''} "
+                                                        f"{el.findtext('.//INDIVIDUAL_DATE_OF_BIRTH/YEAR') or ''}"))
                 case.add_evidence(lead.lead_id, r.url, "source", r.raw, quote=names).tier = "T1"
                 leads.append(lead)
                 break

@@ -52,9 +52,10 @@ TIER = {"T1": colors.HexColor("#1E7B5A"), "T2": colors.HexColor("#2C5BC7"), "T3"
         "T4": colors.HexColor("#B3261E")}
 STATUS = {"verified": colors.HexColor("#1E7B5A"), "open": colors.HexColor("#2C5BC7"),
           "expanding": colors.HexColor("#C98A12"), "needs-public-confirm": colors.HexColor("#B3261E"),
-          "dead": colors.HexColor("#9AA1AA")}
+          "dead": colors.HexColor("#9AA1AA"), "namesake?": colors.HexColor("#8A5A9E")}
 STATUS_LABEL = {"verified": "Verified", "open": "Open", "expanding": "Expanding",
-                "needs-public-confirm": "Needs public confirmation", "dead": "Dead end"}
+                "needs-public-confirm": "Needs public confirmation", "dead": "Dead end",
+                "namesake?": "Possible namesake"}
 TIER_LABEL = {"T1": "Court or government record", "T2": "Established news", "T3": "Other open source",
               "T4": "Forum, aggregator or dark web"}
 PROFILE_LABEL = {"crime": "True-crime research", "sales-prospect": "Sales prospect", "client-research": "Client research"}
@@ -675,7 +676,7 @@ class Dossier:
         return f"{t(l.source_tier)} · {link(url, dom) if url else t(dom)} · lead {t(l.lead_id)}"
 
     def status_bar(self) -> Drawing:
-        order = ["verified", "open", "expanding", "needs-public-confirm", "dead"]
+        order = ["verified", "open", "expanding", "needs-public-confirm", "namesake?", "dead"]
         total = max(1, len(self.leads))
         d = Drawing(self._fw, 40)
         x = 0
@@ -716,7 +717,9 @@ class Dossier:
                         ("open", "Found but not yet confirmed. Do not rely on it."),
                         ("expanding", "Being followed up."),
                         ("needs-public-confirm", "Forum, aggregator or dark-web item. Confirm with a public source first."),
-                        ("dead", "Checked and ruled out (for example a namesake).")):
+                        ("namesake?", "Same name, but no second identifier (date of birth, age, location or case "
+                                      "number) agrees. Not this person; never counted."),
+                        ("dead", "Checked and ruled out (for example a contradicting date of birth).")):
             rows.append([self.status_cell(s), mtxt])
         out.append(self.table(rows, [28, 72]))
         out.append(Spacer(1, 8))
@@ -735,7 +738,8 @@ class Dossier:
         n_conf = len(self.by_status['needs-public-confirm'])
         lede = (f"{t(s['name'])} is the subject of this {t(kind)} file. LeadChain recorded "
                 f"{plural(len(self.leads), 'lead')} from {plural(len(self.sources), 'saved source')}. "
-                f"Verified: {len(verified)}. Still open: {n_open}. Waiting on public confirmation: {n_conf}.")
+                f"Verified: {len(verified)}. Still open: {n_open}. Waiting on public confirmation: {n_conf}. "
+                f"Possible namesakes set aside: {len(self.by_status['namesake?'])}.")
         out.append(Paragraph(lede, self.S["lede"]))
         if self.record:
             col = STAMP if "Convicted" in self.record["status"] else INK
@@ -785,13 +789,13 @@ class Dossier:
         dg = self.record
         out = self.h1("Criminal record",
                       t("Record facts come from court, government and established news sources only. A source counts "
-                        "only if it names the subject and agrees on at least one more identifier (age or date of birth, "
-                        "or location). Juvenile records are excluded. Anyone not convicted is presumed innocent."))
+                        "only if it names the subject in full and agrees on at least one more identifier (date of "
+                        "birth, age at the source's date, location or case number). Juvenile records are excluded. Anyone not convicted is presumed innocent."))
         col = STAMP if "Convicted" in dg["status"] else INK
         out += [self.callout(t(dg["status"]), col), Spacer(1, 6)]
         ids = dg["ids"]
-        used = [k for k, v in (("date of birth or age", ids.get("born") or ids.get("age_range")),
-                               ("location", ids.get("loc"))) if v]
+        used = [k for k, v in (("date of birth or age", ids.get("born") or ids.get("birth_year") or ids.get("age_range")),
+                               ("location", ids.get("loc")), ("case number", ids.get("case_numbers"))) if v]
         out.append(Paragraph(f"Identifiers used to rule out namesakes: {t(', '.join(used) or 'none supplied')}.",
                              self.S["small"]))
         out.append(self.h2("Record events"))
@@ -827,16 +831,29 @@ class Dossier:
             out.append(self.table(rows, [10, 55, 35]))
         else:
             out.append(self.empty("None found."))
-        out.append(self.h2("Possible namesakes and unconfirmed events"))
-        if dg["unconfirmed"]:
-            rows = [["Event", "What the source says", "Tier", "Match", "Status"]]
-            for l, kv in dg["unconfirmed"]:
+        if dg["pending"]:
+            out.append(self.h2("Matched to the subject, not yet verified"))
+            rows = [["Event", "What the source says", "Tier", "Status"]]
+            for l, kv in dg["pending"]:
                 rows.append([crimerecord.EVENT_LABEL.get(kv.get("event"), kv.get("event") or "—"),
                              f"{t(l.summary)}<br/>{link(l.source_url, registered_domain(l.source_url))}",
-                             l.source_tier, kv.get("identity") or "—",
-                             "Source saved; not matched to the subject" if l.status == "verified"
-                             else self.status_cell(l.status)])
-            out.append(self.table(rows, [13, 51, 7, 12, 17], tier_col=2))
+                             l.source_tier, self.status_cell(l.status)])
+            out.append(self.table(rows, [14, 62, 8, 16], tier_col=2))
+        out.append(self.h2("Possible namesakes (not this person)"))
+        others = [l for l in self.leads if l.status == "namesake?" and l.found_by != "record:event"]
+        if dg["namesakes"] or others:
+            out.append(Paragraph("These sources use the subject's name but agree on nothing else (no date of birth, "
+                                 "age at the time, location or case number). They are not counted anywhere in this "
+                                 "file.", self.S["small"]))
+            rows = [["Event", "What the source says", "Tier", "Why set aside"]]
+            for l, kv in dg["namesakes"]:
+                rows.append([crimerecord.EVENT_LABEL.get(kv.get("event"), kv.get("event") or "—"),
+                             f"{t(l.summary)}<br/>{link(l.source_url, registered_domain(l.source_url))}",
+                             l.source_tier, t(_why(l))])
+            for l in others:
+                rows.append([t(l.type), f"{t(l.summary)}<br/>{link(l.source_url, registered_domain(l.source_url))}",
+                             l.source_tier, t(_why(l))])
+            out.append(self.table(rows, [13, 55, 7, 25], tier_col=2))
         else:
             out.append(self.empty("None."))
         return out
@@ -944,7 +961,7 @@ class Dossier:
         out.append(self.h2("Accounts"))
         if acc:
             rows = [["Lead", "Account", "Found by", "Tier", "Status"]]
-            order = {"verified": 0, "open": 1, "expanding": 1, "needs-public-confirm": 2, "dead": 3}
+            order = {"verified": 0, "open": 1, "expanding": 1, "needs-public-confirm": 2, "namesake?": 3, "dead": 4}
             for l in sorted(acc, key=lambda x: (order.get(x.status, 9), x.lead_id)):
                 rows.append([l.lead_id, f"{t(l.summary)}<br/>{link(l.source_url)}", l.found_by, l.source_tier,
                              self.status_cell(l.status)])
@@ -1142,6 +1159,10 @@ class Dossier:
         st += self.status_section("needs-public-confirm", "Needs public confirmation",
                                   "Forum, aggregator and dark-web items. Never publish these until a T1 or T2 source "
                                   "confirms them.")
+        if not self.record:
+            st += self.status_section("namesake?", "Possible namesakes (not this person)",
+                                      "Same name, but no date of birth, age, location or case number agrees. "
+                                      "Never counted.")
         st += self.status_section("dead", "Dead ends", "Checked and ruled out.")
         st += self.by_hand_section()
         st += self.method_section()
@@ -1159,6 +1180,11 @@ class Dossier:
         self._fw = doc.width - 12  # frame padding
         doc.multiBuild(self.story(), canvasmaker=_NumberedCanvas)
         return path
+
+
+def _why(lead) -> str:
+    m = re.search(r"identity[= ](?:namesake\?|mismatch|unconfirmed)\s*\(([^)]*)\)", lead.notes or "")
+    return m.group(1) if m else "name only"
 
 
 def write(case, path: Path | None = None) -> Path:

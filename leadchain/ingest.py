@@ -89,6 +89,12 @@ def ingest_url(case, f: Fetcher, llm, url: str, parent_id: str, found_by: str,
         # the archived copy carries the tier of the original publisher
         ev.tier = tier_of(url)
     stats["doc"] = doc
+    ident = None
+    if case.profile == "crime" and found_by.startswith(__import__("store").AUTO_SOURCES):
+        import identity
+        ident, why = identity.page_verdict(identity.subject_identifiers(case), r.raw.get("main") or r.raw.get("text", ""), url)
+        if not identity.parse_note(doc.notes):
+            doc.notes += "; " + identity.note(ident, why)
     if not rel:
         doc.status = "dead"
         doc.notes += " | not about the subject"
@@ -106,6 +112,10 @@ def ingest_url(case, f: Fetcher, llm, url: str, parent_id: str, found_by: str,
             ev.tier = tier_of(url)
         stats["claims"] += 1
     # social / profile links are new leads (accounts) — stay open until a second signal
+    # crime profile: only a page that is identity-matched to the subject may link accounts to them
+    # (a namesake's page, or a site's own boilerplate links, must not become the subject's accounts)
+    if ident not in (None, "matched"):
+        return stats
     if case.profile != "sales-prospect" or registered_domain(url) in case.business_domains():
         for label, link in social_links(r.links).items():
             acc = case.add_lead("account", f"{label} link found on {registered_domain(url)}: {link}",
