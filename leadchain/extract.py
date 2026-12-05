@@ -15,7 +15,12 @@ FACT_WORDS = re.compile(
     r"murder|murders|homicide|court|judge|prosecutor|district attorney|life|parole|guilty|police|"
     r"investigators|confess\w*|affidavit|indict\w*|trial|prison|inmate|custody|reported missing|"
     r"bodies|found|autopsy|testif\w*|interview|founded|founder|co-founder|ceo|managing director|"
-    r"owner|opened|launched|employees|headquartered|roastery|company)\b")
+    r"owner|opened|launched|employees|headquartered|roastery|company|"
+    # fr / de / es / it / pt / nl
+    r"condamn\w*|inculp\w*|arrêt\w*|tribunal|procès|enquête|meurtre|verurteil\w*|angeklagt|festgenommen|gericht|"
+    r"prozess|mord|ermittl\w*|condenad\w*|acusad\w*|detenid\w*|juicio|asesinato|condannat\w*|arrestat\w*|"
+    r"processo|omicidio|tribunale|preso|julgamento|assassinato|veroordeeld|gearresteerd|rechtbank|moord|"
+    r"fondateur|gründer|fundador|fondatore|oprichter|directeur|geschäftsführer|director)\b")
 STOP = set("""the a an and or of to in on at for with by from as is was were be been are that this these those
 his her their its it he she they them him said says say after before into over about than then also
 which who whom what when where while would could should may might will has have had not but out
@@ -31,14 +36,15 @@ SOCIAL_HOSTS = {
 
 def sentences(text: str) -> list[str]:
     text = re.sub(r"\s+", " ", text)
-    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z\"“(])", text)
+    parts = re.split(r"(?<=[.!?])\s+(?=[^\W\d_a-z]|[\"“«(¿¡])|(?<=[。！？])", text)
     return [p.strip() for p in parts if 40 <= len(p.strip()) <= 450]
 
 
 def mentions(sentence: str, names: list[str]) -> bool:
-    s = sentence.lower()
+    from intl import fold
+    s = fold(sentence)
     for n in names:
-        n = n.lower().strip()
+        n = fold(n).strip()
         if not n:
             continue
         if n in s:
@@ -61,7 +67,7 @@ def claims_from_text(text: str, names: list[str], limit: int = 12) -> list[tuple
             continue
         facts = len(FACT_WORDS.findall(s))
         dates = len(DATE_RE.findall(s)) + len(MONTH_YEAR_RE.findall(s))
-        nums = len(re.findall(r"\b\d+\b", s))
+        nums = len(re.findall(r"\b\d+\b", s)) + len(re.findall(r"\b(?:19|20)\d{2}\b", s))
         score = facts * 1.0 + dates * 1.5 + min(nums, 3) * 0.3
         if score < 1.5:
             continue
@@ -98,7 +104,7 @@ def find_dates(s: str) -> list[str]:
 
 
 def parse_date(s: str) -> datetime | None:
-    s = re.sub(r"(st|nd|rd|th),?", ",", s.replace(".", "")).replace(",,", ",")
+    s = re.sub(r"(?<=\d)(st|nd|rd|th)\b", "", s.replace(".", "")).replace(",,", ",")
     s = re.sub(r"\bSept\b", "Sep", s)
     for fmt in ("%B %d, %Y", "%b %d, %Y", "%B %d %Y", "%b %d %Y", "%d %B %Y", "%d %b %Y", "%Y-%m-%d"):
         try:

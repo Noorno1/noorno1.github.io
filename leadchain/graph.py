@@ -107,9 +107,13 @@ h1{font:600 34px/1.1 var(--serif);letter-spacing:-.01em;margin:0 0 6px}
   font-size:13px;color:var(--ink-2);background:rgba(233,238,241,.85);padding:8px 10px;border-radius:8px}
 #key span{display:inline-flex;align-items:center;gap:7px}
 #key svg{flex:none}
-#tools{position:absolute;right:20px;bottom:20px;display:flex;gap:6px}
+#tools{position:absolute;right:20px;top:14px;display:flex;gap:6px}
 .tool{border:1px solid var(--rule);background:var(--sheet);border-radius:8px;padding:6px 12px;cursor:pointer;font-size:13.5px}
 .tool:hover{border-color:var(--ink-3)}
+a.tool{color:inherit;text-decoration:none;display:inline-flex;align-items:center}
+.tool.primary{background:var(--ink);border-color:var(--ink);color:var(--sheet);font-weight:600}
+.tool.primary:hover{background:#2A3D57}
+.tool:focus-visible{outline:2px solid #2C5BC7;outline-offset:2px}
 div.vis-tooltip{font:13px/1.45 var(--sans)!important;color:var(--ink)!important;background:var(--sheet)!important;
   border:1px solid var(--rule)!important;border-radius:8px!important;padding:8px 10px!important;max-width:320px;
   white-space:normal!important;box-shadow:0 6px 24px rgba(24,38,58,.12)!important}
@@ -163,7 +167,7 @@ h2{font:600 15px/1.3 var(--sans);margin:30px 0 10px;color:var(--ink)}
   #q{width:100%}
   #chips{flex-wrap:nowrap;overflow-x:auto;width:100%;min-width:0;padding-bottom:2px;scrollbar-width:none}
   .chip{white-space:nowrap}
-  #tools{right:12px;bottom:12px}
+  #tools{right:12px;top:auto;bottom:12px;left:12px;flex-wrap:wrap;justify-content:flex-end}
   h1{font-size:26px}
   #key{display:none}
 }
@@ -185,6 +189,8 @@ h2{font:600 15px/1.3 var(--sans);margin:30px 0 10px;color:var(--ink)}
     <div id="tools">
       <button class="tool" id="fp" type="button">Open footprint</button>
       <button class="tool" id="fit" type="button">Fit to screen</button>
+      <a class="tool primary" id="pdf" href="dossier.pdf" download="__PDFNAME__"
+         title="The complete case file: subject, record, facts, footprint, photos and every source">Download case file (PDF)</a>
     </div>
   </div>
 </main>
@@ -392,7 +398,9 @@ def build(case) -> str:
     vis = (config.ROOT / "vendor" / "vis-network.min.js").read_text(encoding="utf-8").replace("</script", "<\\/script")
     title = html.escape(f"{case.meta.get('case_name', case.slug)} — LeadChain")
     # replace the data placeholder last so text inside the data can never be mistaken for a placeholder
-    return TEMPLATE.replace("__TITLE__", title).replace("__VIS__", vis).replace("__DATA__", data)
+    pdfname = html.escape(f"{case.slug}-case-file.pdf", quote=True)
+    return (TEMPLATE.replace("__TITLE__", title).replace("__PDFNAME__", pdfname).replace("__VIS__", vis)
+            .replace("__DATA__", data))
 
 
 def write(case):

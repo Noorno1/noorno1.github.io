@@ -15,6 +15,17 @@ from store import now_iso, safe_write
 from tiers import registered_domain
 
 
+FACT_TYPES = ("claim", "date", "place", "company", "person")
+
+
+def is_fact(lead) -> bool:
+    """A lead that may be reported as a fact. Record events count only when the identity matched the subject:
+    a verified article about a namesake is still about someone else."""
+    if lead.type not in FACT_TYPES:
+        return False
+    return not (lead.found_by == "record:event" and "identity=matched" not in lead.notes)
+
+
 def _best_source(case, lead):
     evs = [e for e in case.evidence_for(lead.lead_id) if e.raw_sha256]
     evs.sort(key=lambda e: {"T1": 0, "T2": 1, "T3": 2, "T4": 3}.get(e.tier, 9))
@@ -55,7 +66,7 @@ def build(case) -> str:
     for l in leads:
         by_status[l.status].append(l)
     verified = by_status["verified"]
-    facts = [l for l in verified if l.type in ("claim", "date", "place", "company", "person")]
+    facts = [l for l in verified if is_fact(l)]
     m = case.meta
     L = [f"# LeadChain report — {m['case_name']}", "",
          f"- Profile: **{m['profile']}** · Subject: **{m['subject']['name']}** ({m['subject'].get('role')})",

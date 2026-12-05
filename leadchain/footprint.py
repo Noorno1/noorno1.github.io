@@ -46,7 +46,8 @@ def candidate_usernames(case, name: str) -> list[str]:
         base = re.sub(r"[^a-z0-9]", "", biz.lower())
         cands = known + [base, dom.split(".")[0] if dom else ""]
     else:
-        parts = [re.sub(r"[^a-z]", "", p.lower()) for p in name.split()]
+        from intl import fold
+        parts = [re.sub(r"[^a-z]", "", fold(p)) for p in name.split()]
         parts = [p for p in parts if p]
         cands = known
         if len(parts) >= 2:
@@ -93,6 +94,54 @@ def wmn_check(case, f: Fetcher, username: str, parent_id: str, max_sites: int = 
                                    [parent_id], source_url=url, found_by="whatsmyname", confidence=0.25,
                                    notes="WhatsMyName (CC BY-SA 4.0) dataset match"))
     return leads
+
+
+def sherlock_check(case, f: Fetcher, username: str, parent_id: str, max_sites: int = 0, workers: int = 6) -> list:
+    """Sherlock's site list (MIT), checked through LeadChain's own fetcher."""
+    import glob
+    paths = glob.glob(str(config.VENV_DIR / "lib" / "python3*" / "site-packages" / "sherlock_project" / "resources" / "data.json"))
+    if not paths:
+        f.log("NOTE", "sherlock", "SKIP", 0, "", "sherlock-project not installed in venv")
+        return []
+    data = {k: v for k, v in json.loads(open(paths[0]).read()).items() if not k.startswith("$")}
+    sites = [(n, s) for n, s in data.items() if not s.get("isNSFW") and s.get("request_method", "GET") == "GET"
+             and "request_payload" not in s and s.get("errorType") in ("status_code", "message", "response_url")
+             and (not s.get("regexCheck") or re.search(s["regexCheck"], username))]
+    if case.profile == "sales-prospect":
+        return []  # personal-username sweeps are not part of business-identity research
+    if max_sites:
+        sites = sites[:max_sites]
+
+    def probe(item):
+        name, s = item
+        url = (s.get("urlProbe") or s["url"]).replace("{}", urllib.parse.quote(username))
+        try:
+            r = f.get(url, store=False, headers=s.get("headers"), purpose=f"sherlock:{name}", retries=0)
+        except (GuardrailError, FetchRefused, OSError):
+            return None
+        body = r.body.decode("utf-8", errors="replace")
+        et = s.get("errorType")
+        if et == "status_code":
+            codes = s.get("errorCode", 404)
+            codes = codes if isinstance(codes, list) else [codes]
+            hit = r.status < 300 and r.status not in codes
+        elif et == "message":
+            msgs = s.get("errorMsg", [])
+            msgs = msgs if isinstance(msgs, list) else [msgs]
+            hit = r.status < 400 and not any(m in body for m in msgs)
+        else:  # response_url
+            hit = r.status < 300 and _norm_url(r.url) == _norm_url(url)
+        return (name, s["url"].replace("{}", username)) if hit else None
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        hits = [h for h in ex.map(probe, sites) if h]
+    return [case.add_lead("account", f"Username '{username}' exists on {name} (Sherlock) — unverified until a "
+                          f"second signal", [parent_id], source_url=url, found_by="sherlock", confidence=0.25)
+            for name, url in hits]
+
+
+def _norm_url(u: str) -> str:
+    return re.sub(r"^https?://(www\.)?", "", u.split("?")[0]).rstrip("/").lower()
 
 
 def _maigret_bin():
@@ -250,8 +299,11 @@ def web_and_news(case, f: Fetcher, llm, name: str, parent_id: str, budget: int =
         biz = (case.meta.get("business") or {}).get("name", "")
         queries = [f'"{biz}"', f'"{name}" "{biz}"', f'"{biz}" founder OR owner OR "managing director"']
     seen = set()
+    from intl import country
+    c = country(case.meta.get("subject", {}).get("country"))
+    region = c["ddg"] if c else "wt-wt"
     for q in queries:
-        for hit in ddg_search(f, q):
+        for hit in ddg_search(f, q, region=region):
             if hit["url"] in seen:
                 continue
             seen.add(hit["url"])
@@ -262,7 +314,10 @@ def web_and_news(case, f: Fetcher, llm, name: str, parent_id: str, budget: int =
             leads.append(case.add_lead(t, hit["title"], [parent_id], source_url=hit["url"],
                                        found_by="ddg", confidence=0.3 + 0.3 * sc))
     gq = f'"{name}"' if case.profile != "sales-prospect" else f'"{(case.meta.get("business") or {}).get("name", name)}"'
-    for a in gdelt_articles(f, gq, limit=40):
+    gdelt = gdelt_articles(f, gq, limit=40)
+    if c:  # plus coverage published in the subject's own country, any language
+        gdelt += gdelt_articles(f, f"{gq} sourcecountry:{c['gdelt']}", limit=30)
+    for a in gdelt:
         if a["url"] in seen:
             continue
         seen.add(a["url"])
@@ -274,13 +329,18 @@ def web_and_news(case, f: Fetcher, llm, name: str, parent_id: str, budget: int =
 
 def reference(case, f: Fetcher, llm, name: str, parent_id: str, max_refs: int = 40) -> list:
     leads = []
-    titles = wiki_search(f, f"{name} {case.meta.get('case_name', '')}".strip())
+    from intl import country
+    c = country(case.meta.get("subject", {}).get("country"))
+    langs = ["en"] + [l for l in (c["wiki"] if c else []) if l != "en"][:1]
+    titles = []
+    for lang in langs:
+        titles += [(lang, t) for t in wiki_search(f, f"{name} {case.meta.get('case_name', '')}".strip(), lang=lang)[:2]]
     if not titles:
         # fall back to search results that point at Wikipedia
-        titles = [urllib.parse.unquote(h["url"].rsplit("/wiki/", 1)[1]).replace("_", " ")
+        titles = [("en", urllib.parse.unquote(h["url"].rsplit("/wiki/", 1)[1]).replace("_", " "))
                   for h in ddg_search(f, f"{name} site:en.wikipedia.org") if "/wiki/" in h["url"]]
-    for title in titles[:2]:
-        for page in wiki_page(f, title):
+    for lang, title in titles[:4]:
+        for page in wiki_page(f, title, lang=lang):
             rel, sc, _ = llm.judge(" | ".join(subject_names(case)), case.meta.get("case_name", ""), page["text"][:4000])
             if not rel:
                 continue
@@ -353,12 +413,20 @@ def run(case, f: Fetcher, llm, person: str | None = None, parent_id: str | None 
     if case.profile == "sales-prospect":
         stats["company_site"] = len(company_site(case, f, llm, fp.lead_id))
     stats["web_news"] = len(web_and_news(case, f, llm, person, fp.lead_id))
-    if case.profile != "sales-prospect":
-        stats["reference"] = len(reference(case, f, llm, person, fp.lead_id))
+    ref_name = (case.meta.get("business") or {}).get("name") if case.profile == "sales-prospect" else person
+    stats["reference"] = len(reference(case, f, llm, ref_name or person, fp.lead_id))
+    import platforms
+    handles = candidate_usernames(case, person)
+    stats["platforms"] = platforms.run_handles(case, f, handles, fp.lead_id,
+                                               business_only=case.profile == "sales-prospect")
+    qids = sorted({re.search(r"(Q\d+)$", l.source_url).group(1) for l in case.leads.values()
+                   if l.found_by == "wikidata" and re.search(r"Q\d+$", l.source_url)})
+    stats["name_sources"] = platforms.run_names(case, f, llm, person, fp.lead_id, wikidata_ids=qids)
     if usernames:
         n = 0
-        for u in candidate_usernames(case, person):
+        for u in handles:
             n += len(wmn_check(case, f, u, fp.lead_id, max_sites=wmn_sites))
+            n += len(sherlock_check(case, f, u, fp.lead_id, max_sites=wmn_sites))
             n += len(maigret_check(case, f, u, fp.lead_id, top=maigret_top))
         stats["accounts"] = n
     stats["signals"] = confirm_accounts(case, f)

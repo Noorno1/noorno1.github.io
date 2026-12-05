@@ -35,7 +35,13 @@ print("PASS" if len(rows) >= 40 and len(vs) >= 15 else "FAIL")
 PY
 grep -c "^- " "cases/$C/report.md" | xargs echo "report bullet lines:"
 grep -n "Channel-safe" "cases/$C/report.md"
-ls -la "cases/$C/graph.html"
+ls -la "cases/$C/graph.html" "cases/$C/dossier.pdf"
+echo
+echo "=== 1b. RECORD LOOKUP: name in, record sheet and case file out ==="
+./lc lookup --name "Christopher Watts" --dob 1985-05-16 --location "Frederick, Colorado" --no-obsidian $NOLLM \
+   || echo "LOOKUP FAILED (exit $?)"
+grep -n "Status:" cases/christopher-watts-record/record.md
+ls -la cases/christopher-watts-record/dossier.pdf
 echo
 echo "=== 2. SALES: RAW Coffee Company, Dubai ==="
 S=raw-coffee-company
@@ -44,6 +50,7 @@ S=raw-coffee-company
 ./lc expand $S --depth 3 --budget 40 $NOLLM || { echo "EXPAND FAILED (exit $?)"; }
 ./lc report $S
 cat "cases/$S/prospect.md"
+ls -la "cases/$S/dossier.pdf"
 echo
 echo "=== 3. GUARDRAIL TESTS ==="
 ./.venv/bin/python -m unittest discover -s tests -v

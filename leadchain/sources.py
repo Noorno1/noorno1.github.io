@@ -30,8 +30,8 @@ def _soft(fn):
 
 
 @_soft
-def ddg_search(f: Fetcher, query: str, limit: int = 15) -> list[dict]:
-    r = f.get("https://html.duckduckgo.com/html/", params={"q": query}, purpose=f"ddg:{query}")
+def ddg_search(f: Fetcher, query: str, limit: int = 15, region: str = "wt-wt") -> list[dict]:
+    r = f.get("https://html.duckduckgo.com/html/", params={"q": query, "kl": region}, purpose=f"ddg:{query}")
     if r.status >= 400:
         return []
     out = []
@@ -68,16 +68,16 @@ def gdelt_articles(f: Fetcher, query: str, limit: int = 50, timespan: str = "") 
 
 
 @_soft
-def wiki_search(f: Fetcher, query: str, limit: int = 5) -> list[str]:
-    r = f.get("https://en.wikipedia.org/w/api.php",
+def wiki_search(f: Fetcher, query: str, limit: int = 5, lang: str = "en") -> list[str]:
+    r = f.get(f"https://{lang}.wikipedia.org/w/api.php",
               params={"action": "query", "list": "search", "srsearch": query, "format": "json",
                       "srlimit": str(limit)}, purpose="wikipedia search")
     return [h["title"] for h in r.json().get("query", {}).get("search", [])]
 
 
 @_soft
-def wiki_page(f: Fetcher, title: str):
-    url = "https://en.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_"))
+def wiki_page(f: Fetcher, title: str, lang: str = "en"):
+    url = f"https://{lang}.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_"))
     r = f.get(url, purpose="wikipedia page")
     if r.status >= 400:
         return []

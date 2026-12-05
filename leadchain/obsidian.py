@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 import config
+from report import is_fact
 from store import now_iso, safe_write
 
 
@@ -31,9 +32,11 @@ Owner: [[Tabish]]
 Profile: {case.profile} · Subject: {case.subject['name']} ({case.subject.get('role')})
 
 - Report: [{report.name}](file://{report})
+- Case file (PDF): [dossier.pdf](file://{case.dir / 'dossier.pdf'})
 - Graph: [graph.html](file://{case.dir / 'graph.html'})
+- Record sheet: [record.md](file://{case.dir / 'record.md'}) (if a record lookup was run)
 - Leads: [leads.csv](file://{case.leads_path}) — {len(leads)} leads, {len(ver)} verified
 
 ## Top verified facts
-""" + "\n".join(f"- {l.summary[:200]} ({l.source_tier}, {l.source_url})" for l in ver[:10] if l.type == "claim") + "\n"
+""" + "\n".join([f"- {l.summary[:200]} ({l.source_tier}, {l.source_url})" for l in ver[:40] if l.type == "claim" and is_fact(l)][:10]) + "\n"
     return safe_write(vault / f"{note_name(case)}.md", body)

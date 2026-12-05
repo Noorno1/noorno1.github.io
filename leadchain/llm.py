@@ -112,10 +112,12 @@ def heuristic_relevance(subject: str, passage: str) -> tuple[bool, float, str]:
         best = max((heuristic_relevance(s.strip(), passage) for s in subject.split("|") if s.strip()),
                    key=lambda x: x[1])
         return best
-    p = passage.lower()
-    parts = [x for x in re.split(r"\s+", subject.lower()) if len(x) > 1]
+    from intl import fold
+    p = fold(passage)
+    subject = fold(subject)
+    parts = [x for x in re.split(r"\s+", subject) if len(x) > 1]
     surname = parts[-1] if parts else ""
-    full = subject.lower() in p
+    full = subject in p
     hits = sum(1 for x in parts if x in p)
     score = 0.9 if full else (0.6 if surname and surname in p and hits >= 1 else 0.1 * hits)
     return score >= 0.6, round(score, 2), "name match" if full else "partial match"

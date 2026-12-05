@@ -1,0 +1,497 @@
+"""Criminal-record lookup: one name in, a sourced record sheet out.
+
+What it searches (every request goes through net.Fetcher: robots.txt, rate
+limits, request log):
+  * Official records — CourtListener, DOJ press releases, FBI wanted, Interpol
+    red notices, UK Find Case Law, UN sanctions (records.py), the federal
+    Bureau of Prisons inmate locator, and .gov / police press releases found by search.
+  * Established news (T2) worldwide — DuckDuckGo (country region) and GDELT.
+  * Mugshot aggregators — T4 leads only: never verified, never channel-safe,
+    photos never cleared to publish; each one creates a "confirm with the
+    booking agency" lead.
+
+Rules:
+  * Identity: a source counts as MATCHED only when it has the full name plus at
+    least one other identifier (age / date of birth, or location). Name-only
+    hits are listed as possible namesakes.
+  * Arrest is not conviction: each event is labelled wanted / arrest / charge /
+    plea / trial / conviction / acquittal / sentence / appeal / release.
+  * Juvenile records are excluded. Minors cannot be looked up.
+  * Record facts come only from T1/T2 sources; T4 aggregator data is listed
+    separately as unconfirmed.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from collections import OrderedDict
+from datetime import date, datetime
+
+from extract import find_dates, mentions, parse_date, sentences
+from guardrails import GuardrailError, check_url
+from image_provenance import hashes_from_bytes
+from ingest import fetch_with_archive, ingest_url
+from intl import country, fold
+from net import FetchRefused, Fetcher
+from sources import ddg_search, gdelt_articles
+from store import now_iso, safe_write
+from tiers import is_aggregator, registered_domain, tier_of
+
+EVENTS = OrderedDict([  # most specific first
+    ("sentence", r"\b(sentenced|was given (?:a )?(?:life|\d+)|years? (?:in|behind) (?:prison|bars)|life (?:in prison|without parole|sentence)|death sentence|verurteilt zu|condamné à|condenado a)\b"),
+    ("conviction", r"\b(convicted|found guilty|guilty verdict|jury found him guilty|jury found her guilty|schuldig gesprochen|reconnu coupable|declarado culpable)\b"),
+    ("acquittal", r"\b(acquitted|found not guilty|not guilty verdict|charges (?:were )?(?:dropped|dismissed)|case was dismissed|freigesprochen|acquitté|absuelto)\b"),
+    ("plea", r"\b(pleaded|pled|plea deal|plea agreement|plea bargain)\b"),
+    ("charge", r"\b(charged with|indicted|faces? (?:\w+ )?charges?|accused of|counts? of|angeklagt|inculpé|mis en examen|acusado de|imputado)\b"),
+    ("arrest", r"\b(arrested|taken into custody|booked into|apprehended|detained|surrendered to|festgenommen|arrêté|interpellé|detenido|arrestato)\b"),
+    ("wanted", r"\b(wanted|red notice|fugitive|most wanted|at large|on the run|warrant (?:was )?issued)\b"),
+    ("trial", r"\b(trial|jury selection|testified|testimony)\b"),
+    ("appeal", r"\b(appeal(?:ed|s)?|appellate)\b"),
+    ("release", r"\b(released from|paroled|granted parole|released on bail|posted bond|freed)\b"),
+])
+EVENT_LABEL = {"sentence": "Sentenced", "conviction": "Convicted", "acquittal": "Acquitted / dropped", "plea": "Plea",
+               "charge": "Charged", "arrest": "Arrested", "wanted": "Wanted", "trial": "Trial", "appeal": "Appeal",
+               "release": "Released"}
+OFFENCE_RE = re.compile(r"(?i)\b(?:charged with|convicted of|pleaded guilty to|pled guilty to|guilty of|accused of|"
+                        r"indicted (?:on charges of|for)|arrested (?:on suspicion of|for)|counts? of|wanted for)\s+([^.;:]{3,140})")
+SENTENCE_RE = re.compile(r"(?i)\bsentenced (?:him |her )?to\s+([^.;]{3,140})")
+COURT_RE = re.compile(r"\b((?:[A-Z][\w.'’-]+\s){1,5}(?:District|Circuit|Superior|Crown|Supreme|County|Magistrates'?|Federal|"
+                      r"High|Criminal|Municipal|Juvenile|Sheriff)\s+Court)\b")
+PLACE_RE = re.compile(r"\b(?:in|at|near)\s+((?:[A-Z][\w.'’-]+\s?){1,4}(?:County|Parish|Borough|Township|Jail|Prison|"
+                      r"Penitentiary|Correctional Facility|Detention Center)?)(?:,\s*([A-Z][\w.'’-]+(?:\s[A-Z][\w.'’-]+)?))?")
+AGE_RE = re.compile(r"(?i)\b(\d{1,2})[- ]year[- ]old\b|\b(?:[A-Z][a-z]+ ){1,3}[A-Z][a-z]+,\s(\d{2}),")
+MUGSHOT_HINT = re.compile(r"(?i)mug ?shot|booking photo|booking|arrest photo|police photo|custody photo|jail photo|"
+                          r"wanted|red notice")
+FEDERAL_PD = {"fbi.gov", "justice.gov", "usmarshals.gov", "bop.gov", "ice.gov", "dea.gov", "atf.gov", "secretservice.gov",
+              "dhs.gov", "uscis.gov", "state.gov"}
+
+
+# ---------------------------------------------------------------- identity matching
+def subject_identifiers(case) -> dict:
+    s = case.subject
+    loc_tokens = [fold(t).strip() for t in re.split(r"[,/;]", s.get("location", "")) if len(t.strip()) > 2]
+    c = country(s.get("country"))
+    if c:
+        loc_tokens.append(fold(c["name"]))
+    born = None
+    if s.get("dob"):
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%Y"):
+            try:
+                born = datetime.strptime(s["dob"], fmt).date()
+                break
+            except ValueError:
+                pass
+    age_range = None
+    m = re.match(r"\s*(\d{1,3})\s*[-–]\s*(\d{1,3})\s*$", s.get("age_range", "") or "")
+    if m:
+        age_range = (int(m.group(1)), int(m.group(2)))
+    return {"names": [s["name"]] + s.get("aliases", []), "loc": loc_tokens, "born": born, "age_range": age_range,
+            "dob_text": s.get("dob", "")}
+
+
+def _age_ok(ids, age: int, when: date | None) -> bool | None:
+    if ids["born"]:
+        ref = when or date.today()
+        expected = ref.year - ids["born"].year - ((ref.month, ref.day) < (ids["born"].month, ids["born"].day))
+        return abs(expected - age) <= (1 if when else 15)
+    if ids["age_range"]:
+        lo, hi = ids["age_range"]
+        return lo - 15 <= age <= hi + 1  # range is "now"; events may be years old
+    return None
+
+
+def identity_match(ids, text: str, when: date | None = None) -> tuple[str, list[str]]:
+    """Returns ('matched'|'namesake?'|'mismatch', reasons)."""
+    t = fold(text)
+    if not mentions(text, ids["names"]):
+        return "mismatch", ["name not found"]
+    reasons = ["full name"]
+    if any(tok and re.search(r"\b" + re.escape(tok) + r"\b", t) for tok in ids["loc"]):
+        reasons.append("location")
+    if ids["dob_text"] and fold(ids["dob_text"]) in t:
+        reasons.append("date of birth")
+    ages = [int(a or b) for a, b in AGE_RE.findall(text) if (a or b)]
+    if ages:
+        oks = [_age_ok(ids, a, when) for a in ages]
+        if any(o is True for o in oks):
+            reasons.append("age")
+        elif oks and all(o is False for o in oks):
+            return "mismatch", reasons + [f"age {ages[0]} does not fit"]
+    return ("matched" if len(reasons) >= 2 else "namesake?"), reasons
+
+
+# ---------------------------------------------------------------- event extraction
+def classify(sentence: str) -> str | None:
+    for ev, pat in EVENTS.items():
+        if re.search(pat, sentence, re.I):
+            return ev
+    return None
+
+
+def event_from_sentence(sentence: str) -> dict | None:
+    ev = classify(sentence)
+    if not ev:
+        return None
+    what = ""
+    m = SENTENCE_RE.search(sentence) if ev == "sentence" else None
+    if m:
+        what = "sentenced to " + m.group(1).strip()
+    m2 = OFFENCE_RE.search(sentence)
+    if m2:
+        what = (what + "; " if what else "") + m2.group(1).strip()
+    where = ""
+    c = COURT_RE.search(sentence)
+    if c:
+        where = c.group(1)
+    else:
+        p = PLACE_RE.search(sentence)
+        if p and p.group(1) and not re.match(r"(?i)(the|a|an|his|her|their)\b", p.group(1)):
+            where = ", ".join(x.strip() for x in p.groups() if x)
+    dates = find_dates(sentence)
+    when = next((d for d in (parse_date(x) for x in dates) if d), None)
+    if not when:
+        y = re.search(r"\b(?:in|on|since)\s+((?:19|20)\d{2})\b", sentence)
+        when = datetime(int(y.group(1)), 1, 1) if y else None
+        approx = bool(y)
+    else:
+        approx = False
+    ages = [int(a or b) for a, b in AGE_RE.findall(sentence) if (a or b)]
+    return {"event": ev, "what": what[:200], "where": where[:120], "when": when, "approx": approx,
+            "ages": ages, "sentence": sentence}
+
+
+# ---------------------------------------------------------------- photos
+def photo_licence(page_url: str) -> str:
+    dom = registered_domain(page_url)
+    tier = tier_of(page_url)
+    if is_aggregator(page_url):
+        return "Aggregator copy: DO NOT PUBLISH. Confirm with the booking agency or court record."
+    if dom in FEDERAL_PD:
+        return "US federal government work: public domain (17 U.S.C. §105). Credit the agency."
+    if dom == "interpol.int":
+        return "Interpol public notice: use only to report on the notice; credit INTERPOL."
+    if tier == "T1":
+        return "Government / police release: check the agency's reuse terms; credit the agency."
+    if tier == "T2":
+        return "News photo: copyright of the publisher or agency. Link to it or license it; do not reuse."
+    return "Unknown rights: do not publish."
+
+
+def collect_photos(case, f: Fetcher, r, page_url: str, names: list[str], parent_id: str, matched: bool,
+                   convicted: bool, limit: int = 3) -> list:
+    out = []
+    cands = []
+    og = r.meta.get("og:image") or r.meta.get("twitter:image")
+    for src, alt in r.images:
+        a = f"{alt} {src}"
+        if mentions(a, names) or MUGSHOT_HINT.search(a):
+            cands.append((src, alt))
+    if og and (tier_of(page_url) == "T1" or is_aggregator(page_url) or cands):
+        cands.insert(0, (og, "page image"))
+    seen = set()
+    media_dir = case.dir / "media"
+    for src, alt in cands:
+        if src in seen or len(out) >= limit:
+            continue
+        seen.add(src)
+        try:
+            check_url(src)
+            ir = f.get(src, store=False, purpose="record photo", retries=0)
+        except (GuardrailError, FetchRefused, OSError):
+            continue
+        if ir.status >= 400 or not ir.content_type.startswith("image") or len(ir.body) < 2000:
+            continue
+        sha = hashlib.sha256(ir.body).hexdigest()
+        ext = {"image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}.get(ir.content_type.split(";")[0], ".jpg")
+        media_dir.mkdir(parents=True, exist_ok=True)
+        path = media_dir / f"{sha[:16]}{ext}"
+        if not path.exists():
+            path.write_bytes(ir.body)
+        try:
+            dh = hashes_from_bytes(ir.body)["dhash"]
+        except Exception:
+            dh = ""
+        lic = photo_licence(page_url)
+        caution = "" if convicted else " Arrest/booking photo: the person is presumed innocent unless convicted."
+        lead = case.add_lead("media", f"Photo from {registered_domain(page_url)}: {alt[:100] or 'image'}", [parent_id],
+                             source_url=page_url, found_by="record:photo", confidence=0.5 if matched else 0.2,
+                             notes=f"license={lic}{caution}; file=media/{path.name}; image_url={src}; sha256={sha[:16]}; dhash={dh}; "
+                                   f"identity={'matched' if matched else 'unconfirmed'}")
+        out.append(lead)
+    return out
+
+
+# ---------------------------------------------------------------- searches
+def bop_inmate(case, f: Fetcher, parent_id: str) -> list:
+    """US Federal Bureau of Prisons inmate locator (federal prisoners since 1982). T1."""
+    parts = case.subject["name"].split()
+    if len(parts) < 2:
+        return []
+    try:
+        r = f.get("https://www.bop.gov/PublicInfo/execute/inmateloc",
+                  params={"todo": "query", "output": "json", "nameFirst": parts[0], "nameLast": parts[-1]},
+                  purpose="bop inmate locator")
+    except (FetchRefused, GuardrailError, OSError):
+        return []
+    if r.status >= 400:
+        return []
+    try:
+        rows = r.json().get("InmateLocator", [])
+    except ValueError:
+        return []
+    ids = subject_identifiers(case)
+    out = []
+    for x in rows[:10]:
+        age = int(x.get("age") or 0)
+        ok = _age_ok(ids, age, None) if age else None
+        status = "matched" if ok else ("mismatch" if ok is False else "namesake?")
+        if status == "mismatch":
+            continue
+        rel = x.get("actRelDate") or x.get("projRelDate") or ""
+        lead = case.add_lead("document", f"Federal Bureau of Prisons: {x.get('nameFirst')} {x.get('nameLast')}, age {age}, "
+                             f"register no. {x.get('inmateNum')}, {x.get('faclName') or 'facility not listed'}; "
+                             f"release {rel or 'not listed'} — identity {status}", [parent_id],
+                             source_url="https://www.bop.gov/inmateloc/", found_by="record:bop", confidence=0.6 if ok else 0.3)
+        case.add_evidence(lead.lead_id, r.url, "source", r.raw, quote=f"{x.get('nameFirst')} {x.get('nameLast')} {x.get('inmateNum')}").tier = "T1"
+        out.append(lead)
+    return out
+
+
+def search_record_pages(case, f: Fetcher, name: str) -> list[dict]:
+    c = country(case.subject.get("country"))
+    region = c["ddg"] if c else "wt-wt"
+    loc = case.subject.get("location", "").split(",")[0]
+    q_events = "arrested OR charged OR sentenced OR convicted OR indicted OR wanted"
+    queries = [f'"{name}" {q_events}', f'"{name}" {loc} {q_events}'.strip(), f'"{name}" site:.gov',
+               f'"{name}" sheriff OR police OR "district attorney" OR prosecutor',
+               f'"{name}" mugshot OR booking']
+    hits, seen = [], set()
+    for q in queries:
+        for h in ddg_search(f, q, region=region, limit=20):
+            if h["url"] not in seen:
+                seen.add(h["url"])
+                hits.append({**h, "via": "ddg"})
+    gq = f'"{name}" (arrested OR charged OR sentenced OR convicted)'
+    arts = gdelt_articles(f, gq, limit=40, timespan="")
+    if c:
+        arts += gdelt_articles(f, f"{gq} sourcecountry:{c['gdelt']}", limit=30)
+    for a in arts:
+        if a["url"] not in seen:
+            seen.add(a["url"])
+            hits.append({"url": a["url"], "title": a["title"], "via": "gdelt", "date": a.get("date", "")})
+    return hits
+
+
+# ---------------------------------------------------------------- main
+def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -> dict:
+    import records
+    if case.profile != "crime":
+        raise GuardrailError("record lookups are only available in the crime profile")
+    ids = subject_identifiers(case)
+    if ids["born"]:
+        today = date.today()
+        if today.year - ids["born"].year - ((today.month, today.day) < (ids["born"].month, ids["born"].day)) < 18:
+            raise GuardrailError("the subject is a minor: record lookups are refused")
+    name = case.subject["name"]
+    root = parent_id or min(case.leads)
+    rec = case.add_lead("document", f"Criminal-record search for {name}", [root], found_by="record", confidence=0.9)
+    stats = {"official": records.run(case, f, llm, name, rec.lead_id)}
+    stats["bop"] = len(bop_inmate(case, f, rec.lead_id))
+    hits = search_record_pages(case, f, name)
+    # official and established-news pages first, then aggregators
+    order = {"T1": 0, "T2": 1, "T4": 2, "T3": 3}
+    hits.sort(key=lambda h: order.get(tier_of(h["url"]), 9))
+    fetched = 0
+    for h in hits:
+        if fetched >= budget:
+            break
+        url, tier = h["url"], tier_of(h["url"])
+        try:
+            check_url(url)
+        except GuardrailError:
+            continue
+        if tier == "T3":
+            case.add_lead("mention", h["title"], [rec.lead_id], source_url=url, found_by=f"record:{h['via']}", confidence=0.2)
+            continue
+        fetched += 1
+        if is_aggregator(url):
+            lead = case.add_lead("mention", f"Mugshot aggregator listing: {h['title']}", [rec.lead_id], source_url=url,
+                                 found_by="record:aggregator", confidence=0.2,
+                                 notes="T4: unconfirmed copy of a booking record. Confirm with the booking agency or court.")
+            r, how = fetch_with_archive(f, url, purpose="aggregator")
+            if r is not None:
+                case.add_evidence(lead.lead_id, r.url, "source", r.raw, quote=r.title)
+                text = r.raw.get("main") or r.raw.get("text", "")
+                status, why = identity_match(ids, text)
+                agency = re.search(r"(?i)((?:[A-Z][\w.'-]+\s){1,4}(?:County )?(?:Sheriff'?s? Office|Police Department|Jail|Detention Center|Department of Corrections))", text)
+                lead.notes += f" | identity {status} ({', '.join(why)})"
+                if agency:
+                    case.add_lead("document", f"Confirm with the booking agency: {agency.group(1).strip()} (named on aggregator page)",
+                                  [lead.lead_id], found_by="record:confirm", confidence=0.2)
+                collect_photos(case, f, r, url, ids["names"], lead.lead_id, status == "matched", False)
+            continue
+        st = ingest_url(case, f, llm, url, rec.lead_id, f"record:{h['via']}", max_claims=8, title_hint=h["title"])
+        doc = st["doc"]
+        if doc is None or st["how"] in ("unreachable", "already"):
+            continue
+        raw_path = next((case.dir / e.raw_file for e in case.evidence_for(doc.lead_id) if e.raw_file), None)
+        text = raw_path.read_text(encoding="utf-8", errors="replace").split("\n---\n", 1)[-1] if raw_path and raw_path.exists() else ""
+        status, why = identity_match(ids, text)
+        doc.notes += f" | identity {status} ({', '.join(why)})"
+        if status == "mismatch":
+            doc.status = "dead"
+            doc.notes += " | different person"
+            continue
+        main = text.split("=== MAIN ARTICLE TEXT ===", 1)[-1]
+        events = 0
+        for s in sentences(main):
+            if not mentions(s, ids["names"]) and not re.match(r"(?i)(he|she|they)\b", s):
+                continue
+            e = event_from_sentence(s)
+            if not e:
+                continue
+            if e["ages"] and all(a < 18 for a in e["ages"]):
+                continue  # juvenile record: excluded
+            note = (f"event={e['event']}; what={e['what']}; where={e['where']}; "
+                    f"when={e['when'].date().isoformat() if e['when'] else ''}{' (year only)' if e['approx'] else ''}; "
+                    f"identity={status}")
+            cl = case.add_lead("claim", s, [doc.lead_id], source_url=url, found_by="record:event",
+                               confidence=0.7 if status == "matched" else 0.35, notes=note)
+            cl.found_by, cl.notes = "record:event", case.clean(note)  # also when the sentence was already a claim
+            ev = case.add_evidence(cl.lead_id, url, "source", {"raw_file": str(raw_path.relative_to(case.dir)) if raw_path else "",
+                                                                  "sha256": next((x.raw_sha256 for x in case.evidence_for(doc.lead_id)), ""),
+                                                                  "fetched_at": now_iso()}, quote=s)
+            ev.tier = tier_of(url)
+            events += 1
+        r, _ = fetch_with_archive(f, url, purpose="record photos") if events or tier == "T1" else (None, "")
+        if r is not None:
+            convicted = any(re.search(EVENTS["conviction"], x, re.I) or re.search(EVENTS["sentence"], x, re.I) for x in [main])
+            collect_photos(case, f, r, url, ids["names"], doc.lead_id, status == "matched", convicted)
+    case.recompute_statuses()
+    stats["pages"] = fetched
+    sheet = write_sheet(case, llm)
+    stats["sheet"] = str(sheet)
+    stats["suggested_role"] = suggest_role(case)
+    return stats
+
+
+# ---------------------------------------------------------------- record sheet
+def _events(case):
+    rows = []
+    for l in case.leads.values():
+        if l.found_by != "record:event":
+            continue
+        kv = dict(x.split("=", 1) for x in l.notes.split("; ") if "=" in x)
+        rows.append((l, kv))
+    return rows
+
+
+def suggest_role(case) -> str:
+    rows = [(l, kv) for l, kv in _events(case) if kv.get("identity") == "matched" and l.status == "verified"]
+    kinds = {kv.get("event") for _, kv in rows}
+    if kinds & {"conviction", "sentence"}:
+        return "convicted"
+    if kinds & {"charge", "plea", "trial", "wanted"}:
+        return "charged"
+    return ""
+
+
+def record_digest(case) -> dict:
+    """Matched, verified events merged by (event, month, offence), the unconfirmed rest, and an overall status."""
+    rows = _events(case)
+    matched = [(l, kv) for l, kv in rows if kv.get("identity") == "matched" and l.status == "verified"]
+    unconf = [(l, kv) for l, kv in rows if (l, kv) not in matched]
+    merged: "OrderedDict[tuple, dict]" = OrderedDict()
+    for l, kv in sorted(matched, key=lambda x: (x[1].get("when") or "9999", x[0].lead_id)):
+        key = (kv.get("event"), kv.get("when", "")[:7], " ".join(kv.get("what", "").lower().split()[:4]))
+        m = merged.setdefault(key, {"kv": kv, "leads": []})
+        m["leads"].append(l)
+        if len(kv.get("what", "")) > len(m["kv"].get("what", "")):
+            m["kv"] = {**m["kv"], "what": kv["what"]}
+        if not m["kv"].get("where") and kv.get("where"):
+            m["kv"] = {**m["kv"], "where": kv["where"]}
+    kinds = {k[0] for k in merged}
+    if kinds & {"conviction", "sentence"}:
+        status = "Convicted (per the matched official and news sources below)."
+    elif "acquittal" in kinds:
+        status = "Charges dropped or acquitted on at least one matter (see below)."
+    elif kinds & {"charge", "plea", "trial"}:
+        status = "Charged; no conviction found in the sources searched. Presumed innocent."
+    elif "arrest" in kinds:
+        status = "Arrest reported; no charge outcome found in the sources searched. Presumed innocent."
+    elif "wanted" in kinds:
+        status = "Wanted (public notice). Not a conviction."
+    else:
+        status = "No matched record found in the sources searched. This does not prove there is no record."
+    return {"status": status, "merged": merged, "unconfirmed": unconf, "ids": subject_identifiers(case),
+            "searched": bool(rows) or any(l.found_by.startswith("record") for l in case.leads.values())}
+
+
+def write_sheet(case, llm=None):
+    name = case.subject["name"]
+    dg = record_digest(case)
+    ids, merged, unconf, status = dg["ids"], dg["merged"], dg["unconfirmed"], dg["status"]
+    have_ids = [k for k, v in (("date of birth / age", ids["born"] or ids["age_range"]), ("location", ids["loc"])) if v]
+    L = [f"# Criminal-record sheet: {name}", "",
+         f"Generated {now_iso()} by LeadChain. Aliases: {', '.join(case.subject.get('aliases', [])) or 'none'}. "
+         f"Identifiers used to rule out namesakes: {', '.join(have_ids) or 'none (add --dob or --age-range and --location)'}.", "",
+         f"**Status:** {status}", "",
+         "A source is counted only if it names this person and agrees on at least one more identifier "
+         "(age or date of birth, or location). Record facts come from court, government and established news "
+         "sources only. Juvenile records are excluded.", ""]
+    L += ["## Record events", ""]
+    if merged:
+        L += ["| When | Event | What | Where | Sources |", "|---|---|---|---|---|"]
+        for (ev, _, _), m in merged.items():
+            kv = m["kv"]
+            srcs = "; ".join(f"[{l.source_tier} {registered_domain(l.source_url)}]({l.source_url})" for l in m["leads"][:4])
+            L.append(f"| {kv.get('when') or 'date not stated'} | {EVENT_LABEL.get(ev, ev)} | {kv.get('what') or '—'} | "
+                     f"{kv.get('where') or '—'} | {srcs} |")
+    else:
+        L.append("_No matched, verified events._")
+    L += ["", "## Why and how, in the sources' words", ""]
+    for (ev, _, _), m in list(merged.items())[:15]:
+        l = m["leads"][0]
+        L.append(f"- **{EVENT_LABEL.get(ev, ev)}**: “{l.summary}” ({l.source_tier}, <{l.source_url}>)")
+    if llm is not None and getattr(llm, "enabled", False) and merged:
+        text = "\n".join(m["leads"][0].summary for m in merged.values())
+        L += ["", f"Summary (local LLM, from the quotes above only): {llm.summarise(text, 80)}"]
+    photos = [l for l in case.leads.values() if l.found_by == "record:photo"]
+    L += ["", "## Photos", ""]
+    for p in photos:
+        kv = dict(x.split("=", 1) for x in p.notes.split("; ") if "=" in x)
+        L.append(f"- ![{p.lead_id}]({kv.get('file', '')}) {p.summary} — {kv.get('identity', '')} identity. "
+                 f"**Rights:** {kv.get('license', 'unknown')} Source page: <{p.source_url}>")
+    if not photos:
+        L.append("_No photos found on official, news or aggregator pages._")
+    agg = [l for l in case.leads.values() if l.found_by == "record:aggregator"]
+    L += ["", "## Mugshot aggregator listings (T4: unconfirmed, do not publish)", ""]
+    for a in agg:
+        L.append(f"- {a.summary} <{a.source_url}> — {a.notes.split('|')[-1].strip()}")
+        for c in case.children(a.lead_id):
+            if c.found_by == "record:confirm":
+                L.append(f"  - {c.summary}")
+    if not agg:
+        L.append("_None found._")
+    L += ["", "## Possible namesakes and unconfirmed events", ""]
+    for l, kv in unconf[:30]:
+        L.append(f"- {EVENT_LABEL.get(kv.get('event'), kv.get('event'))}: “{l.summary[:200]}” "
+                 f"({l.source_tier}, {kv.get('identity')}, {l.status}) <{l.source_url}>")
+    if not unconf:
+        L.append("_None._")
+    L += ["", "## All sources (proof)", "", "| Lead | Tier | Source | Saved copy | SHA-256 | Fetched |", "|---|---|---|---|---|---|"]
+    rec_ids = {l.lead_id for l in case.leads.values() if l.found_by.startswith("record") or l.found_by in
+               ("courtlistener", "doj", "fbi", "interpol", "un-sanctions", "uk-caselaw")}
+    seen = set()
+    for e in case.evidence:
+        if e.lead_id in rec_ids and e.raw_sha256 and (e.url, e.raw_sha256) not in seen:
+            seen.add((e.url, e.raw_sha256))
+            L.append(f"| {e.lead_id} | {e.tier} | <{e.url}> | `{e.raw_file}` | `{e.raw_sha256[:16]}` | {e.fetched_at} |")
+    links = [l for l in case.leads.values() if l.found_by == "records:links"]
+    L += ["", "## Not searchable automatically: check by hand", ""]
+    L += [f"- {l.summary.replace('Check by hand: ', '')} <{l.source_url}>" for l in links] or ["_None._"]
+    role = suggest_role(case)
+    if role and case.subject.get("role") not in ("charged", "convicted"):
+        L += ["", f"> The matched, verified sources show this person was **{role}**. To allow a full digital footprint, run "
+                  f"`./lc set-role {case.slug} {role}` after checking the events above."]
+    return safe_write(case.dir / "record.md", "\n".join(L) + "\n")

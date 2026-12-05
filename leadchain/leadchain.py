@@ -10,8 +10,13 @@
   leadchain.py footprint  <case> [--person NAME] [--no-usernames]
   leadchain.py records    <case>      leadchain.py media <case>
   leadchain.py image      <case> --photo PATH | --url URL
-  leadchain.py report     <case>      (also prospect.md for sales, and the Obsidian note)
+  leadchain.py report     <case>      (report.md, dossier.pdf, graph.html, prospect.md for sales, Obsidian note)
+  leadchain.py dossier    <case> [--out ~/Downloads/case.pdf]   (the downloadable case file PDF)
   leadchain.py graph      <case>
+  leadchain.py lookup     --name "Full Name" [--dob 1985-04-17] [--location "City, Country"] [--footprint]
+  leadchain.py record     <case>      (criminal-record sheet: record.md)
+  leadchain.py set-role   <case> charged|convicted|official|public-figure|...
+  leadchain.py platforms   (every platform and country covered)
   leadchain.py list
 Exit codes: 0 ok · 2 usage · 3 guardrail refusal · 4 LLM unavailable · 5 run failed (job marked failed)
 """
@@ -20,11 +25,12 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 import config
-from guardrails import GuardrailError, check_no_banned_modules
+from guardrails import GuardrailError, check_no_banned_modules, check_path
 from llm import LLM, LLMUnavailable
-from store import Case, list_cases
+from store import Case, backup, list_cases
 
 
 def _case(args) -> Case:
@@ -39,8 +45,11 @@ def cmd_new_case(a):
     c = Case.create(a.name, a.profile, case_name=a.case_name or "", aliases=a.alias or [],
                     usernames=a.username or [], dob=a.dob or "", age_range=a.age_range or "",
                     location=a.location or "", employer=a.employer or "", role=a.role or "",
-                    company=a.company or "", domain=a.domain or "", slug=a.slug or "")
-    print(f"created case {c.slug} at {c.dir}")
+                    company=a.company or "", domain=a.domain or "", slug=a.slug or "",
+                    country=a.country or "")
+    import intl
+    cc = c.subject.get("country")
+    print(f"created case {c.slug} at {c.dir} (country: {intl.COUNTRIES[cc]['name'] if cc else 'not set — add --country for local sources'})")
     if a.photo:
         import image_provenance
         image_provenance.add_to_case(c, photo=a.photo)
@@ -123,6 +132,19 @@ def cmd_image(a):
         print(l.lead_id, l.summary[:120], l.source_url)
 
 
+def _dossier(c, required: bool = False):
+    """Write cases/<slug>/dossier.pdf. Optional unless required (the dossier command)."""
+    try:
+        import dossier
+    except ImportError as e:
+        msg = f"dossier.pdf not written: {e}. Install it with ./install.sh (adds reportlab to .venv)."
+        if required:
+            raise SystemExit(msg)
+        print(msg, file=sys.stderr)
+        return None
+    return dossier.write(c)
+
+
 def cmd_report(a):
     import graph, obsidian, report
     c = _case(a)
@@ -130,15 +152,112 @@ def cmd_report(a):
     print("report:", report.write(c))
     if c.profile == "sales-prospect":
         print("prospect:", report.write_prospect(c))
+    if not a.no_pdf:
+        print("case file:", _dossier(c))
     print("graph:", graph.write(c))
     if not a.no_obsidian:
         print("obsidian:", obsidian.write(c))
     c.save()
 
 
+def cmd_dossier(a):
+    c = _case(a)
+    path = _dossier(c, required=True)
+    if a.out:
+        import shutil
+        out = check_path(Path(a.out).expanduser(), write=True)
+        if out.exists():
+            backup(out)
+        shutil.copy2(path, out)
+        print(out)
+    print(path)
+
+
 def cmd_graph(a):
     import graph
     print(graph.write(_case(a)))
+
+
+def cmd_platforms(a):
+    import platforms
+    print(platforms.show_registry())
+    import intl
+    print(f"\nCountries with local court, company-register, news and Wikipedia sources: {len(intl.COUNTRIES)}")
+    print("  " + ", ".join(f"{c['name']} ({k})" for k, c in intl.COUNTRIES.items()))
+
+
+def cmd_set_role(a):
+    from guardrails import FOOTPRINT_ROLES, PROTECTED_ROLES
+    c = _case(a)
+    allowed = set().union(*FOOTPRINT_ROLES.values()) | PROTECTED_ROLES | {"unknown"}
+    if a.role not in allowed:
+        raise SystemExit(f"role must be one of {sorted(allowed)}")
+    old = c.subject.get("role")
+    c.meta["subject"]["role"] = a.role
+    c.meta.setdefault("role_history", []).append({"from": old, "to": a.role, "at": __import__("store").now_iso(),
+                                                  "by": "user", "note": a.note or ""})
+    c.save()
+    print(f"{c.subject['name']}: role {old} -> {a.role}")
+
+
+def _record_job(c, llm, budget):
+    from expand import run_job
+    from net import Fetcher
+    import crimerecord
+
+    def body(job):
+        llm.health()
+        f = Fetcher(c)
+        res = crimerecord.run(c, f, llm, budget=budget)
+        if f.count == 0 and f.errors > 0:
+            raise RuntimeError(f"no public source was reachable ({f.errors} network errors); job NOT finished")
+        job.step("record", res)
+        return res
+    return run_job(c, "record", {"budget": budget}, body)
+
+
+def cmd_record(a):
+    c = _case(a)
+    res = _record_job(c, _llm(a), a.budget)
+    print(json.dumps(res, indent=2, default=str))
+    print((c.dir / "record.md").read_text())
+
+
+def cmd_lookup(a):
+    """One step: name (+ identifiers) -> crime case -> record sheet, report, graph."""
+    import graph, obsidian, report
+    from store import slugify
+    slug = a.slug or slugify(a.name) + "-record"
+    try:
+        c = Case(slug)
+        for k, v in (("dob", a.dob), ("age_range", a.age_range), ("location", a.location)):
+            if v:
+                c.meta["subject"][k] = v
+        if a.country:
+            import intl
+            c.meta["subject"]["country"] = intl.resolve(a.country) or c.meta["subject"].get("country", "")
+        c.save()
+    except FileNotFoundError:
+        c = Case.create(a.name, "crime", case_name=f"{a.name}: record lookup", aliases=a.alias or [], dob=a.dob or "",
+                        age_range=a.age_range or "", location=a.location or "", role="unknown", slug=slug,
+                        country=a.country or "")
+    print(f"case {c.slug} — searching records for {a.name}…", file=sys.stderr)
+    res = _record_job(c, _llm(a), a.budget)
+    role = res.get("suggested_role")
+    if a.footprint and role:
+        cmd_set_role(argparse.Namespace(case=c.slug, role=role, note="from matched, verified record events (lookup --footprint)"))
+        from expand import expand
+        c = Case(c.slug)
+        print(json.dumps(expand(c, _llm(a), budget=a.budget), indent=2))
+    c = Case(c.slug)
+    report.write(c)
+    pdf = _dossier(c)
+    graph.write(c)
+    if not a.no_obsidian:
+        obsidian.write(c)
+    print((c.dir / "record.md").read_text())
+    print(f"\nFiles: {c.dir / 'record.md'} · {c.dir / 'report.md'} · {c.dir / 'graph.html'}"
+          + (f" · {pdf}" if pdf else ""))
 
 
 def cmd_list(a):
@@ -163,6 +282,7 @@ def main(argv=None):
     s.add_argument("--dob")
     s.add_argument("--age-range")
     s.add_argument("--location")
+    s.add_argument("--country", help="country name or ISO code (UK, AE, IN, DE, ...); guessed from --location if omitted")
     s.add_argument("--employer")
     s.add_argument("--role", help="crime: charged|convicted|official|public-figure (anything else gets no footprint)")
     s.add_argument("--company")
@@ -229,11 +349,47 @@ def main(argv=None):
     s = sub.add_parser("report")
     s.add_argument("case")
     s.add_argument("--no-obsidian", action="store_true")
+    s.add_argument("--no-pdf", action="store_true", help="skip dossier.pdf")
     s.set_defaults(fn=cmd_report)
+
+    s = sub.add_parser("dossier", help="write the downloadable case file, cases/<slug>/dossier.pdf")
+    s.add_argument("case")
+    s.add_argument("--out", help="also copy the PDF here (e.g. ~/Downloads/case.pdf)")
+    s.set_defaults(fn=cmd_dossier)
 
     s = sub.add_parser("graph")
     s.add_argument("case")
     s.set_defaults(fn=cmd_graph)
+
+    s = sub.add_parser("lookup", help="name in, criminal-record sheet out (crime profile)")
+    s.add_argument("--name", required=True)
+    s.add_argument("--alias", action="append")
+    s.add_argument("--dob", help="YYYY-MM-DD; used to rule out namesakes")
+    s.add_argument("--age-range", help="e.g. 30-40")
+    s.add_argument("--location", help="city, state/region, country")
+    s.add_argument("--country")
+    s.add_argument("--slug")
+    s.add_argument("--budget", type=int, default=40, help="max pages fetched")
+    s.add_argument("--footprint", action="store_true",
+                   help="if matched, verified sources show a charge or conviction, continue into the full footprint")
+    s.add_argument("--no-llm", action="store_true")
+    s.add_argument("--no-obsidian", action="store_true")
+    s.set_defaults(fn=cmd_lookup)
+
+    s = sub.add_parser("record", help="criminal-record search for an existing crime case")
+    s.add_argument("case")
+    s.add_argument("--budget", type=int, default=40)
+    s.add_argument("--no-llm", action="store_true")
+    s.set_defaults(fn=cmd_record)
+
+    s = sub.add_parser("set-role", help="change the subject's role (e.g. after checking the record sheet)")
+    s.add_argument("case")
+    s.add_argument("role")
+    s.add_argument("--note")
+    s.set_defaults(fn=cmd_set_role)
+
+    s = sub.add_parser("platforms", help="list every platform and country LeadChain covers")
+    s.set_defaults(fn=cmd_platforms)
 
     s = sub.add_parser("list")
     s.set_defaults(fn=cmd_list)

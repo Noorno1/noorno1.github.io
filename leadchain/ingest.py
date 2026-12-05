@@ -93,7 +93,7 @@ def ingest_url(case, f: Fetcher, llm, url: str, parent_id: str, found_by: str,
         doc.status = "dead"
         doc.notes += " | not about the subject"
         return stats
-    for sent, sc in claims_from_text(r.raw.get("text", r.text), names, limit=max_claims * 2):
+    for sent, sc in claims_from_text(r.raw.get("main") or r.raw.get("text", r.text), names, limit=max_claims * 2):
         if stats["claims"] >= max_claims:
             break
         ok, s2, why = llm.judge(" | ".join(names), case.meta.get("case_name", ""), sent) if llm.enabled else (True, 0.6, "")

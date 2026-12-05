@@ -52,6 +52,7 @@ class Response:
     title: str = ""
     links: list[tuple[str, str]] = field(default_factory=list)
     meta: dict = field(default_factory=dict)
+    images: list[tuple[str, str]] = field(default_factory=list)  # (absolute src, alt/caption)
     raw: dict = field(default_factory=dict)  # raw_file, sha256, fetched_at
 
     def json(self):
@@ -65,7 +66,7 @@ class _Extractor(HTMLParser):
 
     def __init__(self, base):
         super().__init__(convert_charrefs=True)
-        self.base, self.parts, self.links, self.meta = base, [], [], {}
+        self.base, self.parts, self.links, self.meta, self.images = base, [], [], {}, []
         self._skip, self._title, self.title, self._a = 0, False, "", None
 
     def handle_starttag(self, tag, attrs):
@@ -80,6 +81,10 @@ class _Extractor(HTMLParser):
                 self.meta[k] = a["content"]
         if tag == "link" and a.get("rel") and "me" in a.get("rel", "").split() and a.get("href"):
             self.links.append((urllib.parse.urljoin(self.base, a["href"]), "rel=me"))
+        if tag == "img" and (a.get("src") or a.get("data-src")):
+            src = urllib.parse.urljoin(self.base, a.get("data-src") or a.get("src"))
+            if src.startswith("http"):
+                self.images.append((src, (a.get("alt") or a.get("title") or "")[:200]))
         if tag == "a" and a.get("href"):
             self._a = [urllib.parse.urljoin(self.base, a["href"]), ""]
         if tag in self.BLOCK:
@@ -120,6 +125,7 @@ def html_to_text(html: str, base: str = "") -> tuple[str, str, list, dict]:
         ex.close()
     except Exception:
         pass
+    ex.meta["_images"] = ex.images
     return ex.text(), " ".join(ex.title.split()), ex.links, ex.meta
 
 
@@ -259,16 +265,26 @@ class Fetcher:
             return resp
         is_html = "html" in ctype or body[:200].lstrip().lower().startswith((b"<!doctype html", b"<html"))
         decoded = body.decode(_charset(ctype), errors="replace")
+        main = ""
         if is_html:
             resp.text, resp.title, resp.links, resp.meta = html_to_text(decoded, final)
+            resp.images = resp.meta.pop("_images", [])
+            try:  # main article text (trafilatura, Apache-2.0) gives cleaner claims than the whole page
+                import trafilatura
+                main = trafilatura.extract(decoded, include_comments=False, include_tables=False) or ""
+            except Exception:
+                main = ""
         else:
             resp.text = decoded
         if store:
-            resp.raw = self.store_raw(final, resp.text, sha, ctype, resp.title)
+            resp.raw = self.store_raw(final, resp.text, sha, ctype, resp.title, main)
         return resp
 
-    def store_raw(self, url: str, text: str, sha: str, ctype: str = "", title: str = "") -> dict:
+    def store_raw(self, url: str, text: str, sha: str, ctype: str = "", title: str = "", main: str = "") -> dict:
         clean = self.case.clean(text, url)
+        main_clean = self.case.clean(main, url) if main else ""
+        if main_clean:
+            clean = clean + "\n\n=== MAIN ARTICLE TEXT ===\n" + main_clean
         fetched = now_iso()
         stored_sha = hashlib.sha256(clean.encode()).hexdigest()
         name = f"{fetched.replace(':', '').replace('-', '')}-{sha[:12]}.txt"
@@ -279,7 +295,7 @@ class Fetcher:
                       f"NOTE: personal phone numbers, emails, home addresses and protected names are "
                       f"redacted before storage.\n---\n")
             safe_append(path, header + clean)
-        return {"raw_file": f"raw/{name}", "sha256": sha, "fetched_at": fetched, "text": clean}
+        return {"raw_file": f"raw/{name}", "sha256": sha, "fetched_at": fetched, "text": clean, "main": main_clean}
 
 
 def _charset(ctype: str) -> str:

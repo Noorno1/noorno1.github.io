@@ -130,7 +130,7 @@ class Case:
     def create(cls, name: str, profile: str, case_name: str = "", aliases=(), usernames=(),
                dob: str = "", age_range: str = "", location: str = "", employer: str = "",
                role: str = "", company: str = "", domain: str = "", slug: str = "",
-               base: Path | None = None) -> "Case":
+               base: Path | None = None, country: str = "") -> "Case":
         if profile not in PROFILES:
             raise ValueError(f"profile must be one of {sorted(PROFILES)}")
         base = Path(base or config.CASES_DIR)
@@ -142,11 +142,13 @@ class Case:
         (d / "jobs").mkdir(exist_ok=True)
         if not role:
             role = "business-contact" if profile == "sales-prospect" else "unknown"
+        import intl
+        cc = intl.resolve(country) or intl.resolve(location) or ""
         meta = {
             "slug": slug, "case_name": case_name or name, "profile": profile, "created_at": now_iso(),
             "subject": {"name": name, "aliases": list(aliases), "usernames": list(usernames),
                         "dob": dob, "age_range": age_range, "location": location,
-                        "employer": employer, "role": role},
+                        "employer": employer, "role": role, "country": cc},
             "business": {"name": company, "domain": domain},
             "people": [], "protected": [], "photos": [],
         }

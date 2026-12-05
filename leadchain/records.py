@@ -166,10 +166,177 @@ def companies(case, f: Fetcher, llm, company: str, parent_id: str) -> list:
                                    f"COMPANIES_HOUSE_KEY for the API)", [parent_id],
                                    source_url=f"https://find-and-update.company-information.service.gov.uk/search?q={q}",
                                    found_by="records:links", confidence=0.2))
-    if case.profile == "sales-prospect":
-        leads.append(case.add_lead("document", "UAE National Economic Register — licence lookup (links only)",
-                                   [parent_id], source_url="https://ner.economy.ae/", found_by="records:links",
-                                   confidence=0.2, notes="check trade licence status by hand"))
+    return leads
+
+
+# ---------------------------------------------------------------- worldwide official sources
+def _fold(s):
+    from intl import fold
+    return fold(s)
+
+
+def interpol_red(case, f: Fetcher, llm, name: str, parent_id: str) -> list:
+    """Interpol public red notices (wanted persons). T1."""
+    parts = name.split()
+    if len(parts) < 2:
+        return []
+    r = _soft_get(f, "https://ws-public.interpol.int/notices/v1/red",
+                  params={"forename": parts[0], "name": parts[-1], "resultPerPage": "20"}, purpose="interpol red")
+    leads = []
+    if not r or r.status >= 400:
+        return leads
+    try:
+        notices = r.json().get("_embedded", {}).get("notices", [])
+    except ValueError:
+        return leads
+    for n in notices:
+        full = f"{n.get('forename', '')} {n.get('name', '')}".strip()
+        if _fold(parts[-1]) not in _fold(full):
+            continue
+        eid = n.get("entity_id", "")
+        url = f"https://www.interpol.int/How-we-work/Notices/Red-Notices/View-Red-Notices#{eid.replace('/', '-')}"
+        lead = case.add_lead("document", f"Interpol red notice {eid}: {full}, born {n.get('date_of_birth', '?')}, "
+                             f"nationality {', '.join(n.get('nationalities') or [])}", [parent_id], source_url=url,
+                             found_by="interpol", confidence=0.5,
+                             notes=f"api={n.get('_links', {}).get('self', {}).get('href', '')}; "
+                                   f"image={n.get('_links', {}).get('thumbnail', {}).get('href', '')}")
+        ev = case.add_evidence(lead.lead_id, r.url, "source", r.raw, quote=full)
+        ev.tier = "T1"
+        leads.append(lead)
+    return leads
+
+
+def un_sanctions(case, f: Fetcher, llm, name: str, parent_id: str) -> list:
+    """UN Security Council consolidated sanctions list (individuals and entities). T1."""
+    import xml.etree.ElementTree as ET
+    r = _soft_get(f, "https://scsanctions.un.org/resources/xml/en/consolidated.xml", purpose="un sanctions")
+    if not r or r.status >= 400:
+        return []
+    try:
+        root = ET.fromstring(r.body)
+    except ET.ParseError:
+        return []
+    want = _fold(name).split()
+    leads = []
+    for el in list(root.iter("INDIVIDUAL")) + list(root.iter("ENTITY")):
+        names = " ".join(filter(None, (el.findtext(t) for t in ("FIRST_NAME", "SECOND_NAME", "THIRD_NAME", "FOURTH_NAME"))))
+        aliases = [a.findtext("ALIAS_NAME") or "" for a in el.iter("INDIVIDUAL_ALIAS")] + \
+                  [a.findtext("ALIAS_NAME") or "" for a in el.iter("ENTITY_ALIAS")]
+        for cand in [names] + aliases:
+            if cand and all(w in _fold(cand).split() for w in want):
+                ref = el.findtext("REFERENCE_NUMBER") or ""
+                lead = case.add_lead("document", f"UN sanctions list {ref}: {names} — listed {el.findtext('LISTED_ON') or '?'}; "
+                                     f"{(el.findtext('COMMENTS1') or '')[:200]}", [parent_id],
+                                     source_url="https://main.un.org/securitycouncil/en/content/un-sc-consolidated-list",
+                                     found_by="un-sanctions", confidence=0.5)
+                case.add_evidence(lead.lead_id, r.url, "source", r.raw, quote=names).tier = "T1"
+                leads.append(lead)
+                break
+    return leads
+
+
+def uk_caselaw(case, f: Fetcher, llm, name: str, parent_id: str, limit: int = 10) -> list:
+    """The National Archives — Find Case Law (England & Wales judgments), public Atom feed. T1."""
+    import xml.etree.ElementTree as ET
+    r = _soft_get(f, "https://caselaw.nationalarchives.gov.uk/atom.xml", params={"query": f'"{name}"', "per_page": str(limit)},
+                  purpose="uk caselaw")
+    if not r or r.status >= 400:
+        return []
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    try:
+        entries = ET.fromstring(r.body).findall("a:entry", ns)
+    except ET.ParseError:
+        return []
+    leads = []
+    for e in entries[:limit]:
+        link = e.find("a:link", ns)
+        url = link.get("href") if link is not None else ""
+        title = e.findtext("a:title", default="", namespaces=ns)
+        st = ingest_url(case, f, llm, url, parent_id, "uk-caselaw", max_claims=6, title_hint=title) if url else None
+        if st and st["doc"]:
+            leads.append(st["doc"])
+    return leads
+
+
+def gleif(case, f: Fetcher, llm, company: str, parent_id: str) -> list:
+    """Global LEI index (every country). T1."""
+    r = _soft_get(f, "https://api.gleif.org/api/v1/lei-records",
+                  params={"filter[fulltext]": company, "page[size]": "5"}, purpose="gleif")
+    leads = []
+    if not r or r.status >= 400:
+        return leads
+    try:
+        data = r.json().get("data", [])
+    except ValueError:
+        return leads
+    for d in data:
+        ent = d.get("attributes", {}).get("entity", {})
+        lei = d.get("attributes", {}).get("lei", "")
+        addr = ent.get("legalAddress", {})
+        lead = case.add_lead("company", f"LEI {lei}: {ent.get('legalName', {}).get('name')} — {ent.get('legalForm', {}).get('other') or ''} "
+                             f"registered in {addr.get('city', '')}, {addr.get('country', '')}; status {ent.get('status')}",
+                             [parent_id], source_url=f"https://search.gleif.org/#/record/{lei}", found_by="gleif",
+                             confidence=0.6)
+        case.add_evidence(lead.lead_id, r.url, "source", r.raw, quote=ent.get("legalName", {}).get("name", "")).tier = "T1"
+        leads.append(lead)
+    return leads
+
+
+def france_companies(case, f: Fetcher, llm, query: str, parent_id: str) -> list:
+    """Annuaire des entreprises (open French register API, includes listed directors). T1."""
+    r = _soft_get(f, "https://recherche-entreprises.api.gouv.fr/search", params={"q": query, "per_page": "5"},
+                  purpose="france register")
+    leads = []
+    if not r or r.status >= 400:
+        return leads
+    for c in r.json().get("results", []):
+        dirs = ", ".join(f"{d.get('prenoms', '')} {d.get('nom', '')} ({d.get('qualite', '')})".strip()
+                         for d in (c.get("dirigeants") or [])[:5] if d.get("type_dirigeant") == "personne physique")
+        lead = case.add_lead("company", f"French register: {c.get('nom_complet')} SIREN {c.get('siren')} — "
+                             f"{c.get('activite_principale', '')}; created {c.get('date_creation', '')}"
+                             + (f"; directors: {dirs}" if dirs else ""), [parent_id],
+                             source_url=f"https://annuaire-entreprises.data.gouv.fr/entreprise/{c.get('siren')}",
+                             found_by="fr-register", confidence=0.6)
+        case.add_evidence(lead.lead_id, r.url, "source", r.raw, quote=c.get("nom_complet", "")).tier = "T1"
+        leads.append(lead)
+    return leads
+
+
+def norway_companies(case, f: Fetcher, llm, query: str, parent_id: str) -> list:
+    """Brønnøysund Register Centre open API. T1."""
+    r = _soft_get(f, "https://data.brreg.no/enhetsregisteret/api/enheter", params={"navn": query, "size": "5"},
+                  purpose="norway register")
+    leads = []
+    if not r or r.status >= 400:
+        return leads
+    for e in (r.json().get("_embedded") or {}).get("enheter", []):
+        lead = case.add_lead("company", f"Norwegian register: {e.get('navn')} org.nr {e.get('organisasjonsnummer')} — "
+                             f"{(e.get('organisasjonsform') or {}).get('beskrivelse', '')}; registered "
+                             f"{e.get('registreringsdatoEnhetsregisteret', '')}", [parent_id],
+                             source_url=f"https://virksomhet.brreg.no/oppslag/enheter/{e.get('organisasjonsnummer')}",
+                             found_by="no-register", confidence=0.6)
+        case.add_evidence(lead.lead_id, r.url, "source", r.raw, quote=e.get("navn", "")).tier = "T1"
+        leads.append(lead)
+    return leads
+
+
+def country_links(case, name: str, company: str, parent_id: str) -> list:
+    """National court and company registers without open APIs: search links to check by hand."""
+    import intl
+    cc = case.subject.get("country")
+    leads = []
+    if case.profile != "sales-prospect":
+        for label, url in intl.links(cc, "courts", name):
+            if "searched automatically" in label:
+                continue
+            leads.append(case.add_lead("document", f"Check by hand: {label}", [parent_id], source_url=url,
+                                       found_by="records:links", confidence=0.1, notes="links only"))
+    if company:
+        for label, url in intl.links(cc, "companies", company):
+            if "searched automatically" in label:
+                continue
+            leads.append(case.add_lead("document", f"Check by hand: {label}", [parent_id], source_url=url,
+                                       found_by="records:links", confidence=0.1, notes="links only"))
     return leads
 
 
@@ -177,12 +344,24 @@ def run(case, f: Fetcher, llm, name: str | None = None, parent_id: str | None = 
     name = name or case.subject["name"]
     parent_id = parent_id or min(case.leads)
     stats = {}
-    if case.profile != "sales-prospect":
-        stats["courtlistener"] = len(courtlistener(case, f, llm, name, parent_id))
-        stats["doj"] = len(doj_press(case, f, llm, name, parent_id))
-        stats["fbi"] = len(fbi_wanted(case, f, llm, name, parent_id))
-    stats["links"] = len(link_only(case, name, parent_id))
+    cc = case.subject.get("country") or ""
     company = (case.meta.get("business") or {}).get("name") or case.subject.get("employer")
+    if case.profile != "sales-prospect":
+        if cc in ("", "US"):
+            stats["courtlistener"] = len(courtlistener(case, f, llm, name, parent_id))
+            stats["doj"] = len(doj_press(case, f, llm, name, parent_id))
+            stats["fbi"] = len(fbi_wanted(case, f, llm, name, parent_id))
+            stats["links"] = len(link_only(case, name, parent_id))
+        if cc in ("", "GB"):
+            stats["uk_caselaw"] = len(uk_caselaw(case, f, llm, name, parent_id))
+        stats["interpol"] = len(interpol_red(case, f, llm, name, parent_id))
+    stats["un_sanctions"] = len(un_sanctions(case, f, llm, company if case.profile == "sales-prospect" and company else name, parent_id))
+    stats["country_links"] = len(country_links(case, name, company or "", parent_id))
     if company:
         stats["companies"] = len(companies(case, f, llm, company, parent_id))
+        stats["gleif"] = len(gleif(case, f, llm, company, parent_id))
+        if cc in ("FR", ""):
+            stats["fr_register"] = len(france_companies(case, f, llm, company, parent_id))
+        if cc == "NO":
+            stats["no_register"] = len(norway_companies(case, f, llm, company, parent_id))
     return stats

@@ -35,6 +35,12 @@ BLOCKED_DOMAINS = {
     "snusbase.com", "intelx.io", "weleakinfo.to", "breachdirectory.org",
     "leak-lookup.com", "leakpeek.com", "breachforums.st", "raidforums.com",
     "hudsonrock.com", "scylla.sh", "breach.vip",
+    # background-check / record-reseller sites (people-search upsell) — still blocked.
+    # Mugshot aggregators are NOT blocked: they are T4 leads (see tiers.MUGSHOT_AGGREGATORS).
+    "rapsheets.org", "arrestrecords.com", "instantarrests.com", "uscourtrecords.org",
+    "publicrecords.directory", "courtrecords.org", "recordsfinder.com", "backgroundcheck.run",
+    # sex-offender registries: not used by this tool
+    "nsopw.gov", "familywatchdog.us", "offendex.com", "homefacts.com",
     # face recognition search
     "pimeyes.com", "facecheck.id", "clearview.ai", "findclone.ru",
     "search4faces.com", "betaface.com", "lenso.ai", "faceonlive.com",
@@ -123,6 +129,16 @@ ROLE_LOCALPARTS = {"info", "sales", "hello", "contact", "support", "admin", "off
                    "publicinformation", "pio", "publicaffairs", "tips", "records",
                    "clerk", "communications", "pressoffice", "newsroom", "editor", "desk"}
 
+FREE_MAIL_RE = re.compile(
+    r"^(?:[a-z0-9-]+\.)?(gmail|googlemail|yahoo|ymail|rocketmail|hotmail|outlook|live|msn|icloud|me|mac|aol|"
+    r"proton|protonmail|pm|gmx|web|t-online|freenet|mail|email|inbox|yandex|ya|rambler|qq|163|126|sina|sohu|"
+    r"aliyun|foxmail|naver|daum|hanmail|nate|rediffmail|zoho|tutanota|tuta|seznam|wp|o2|interia|onet|libero|"
+    r"virgilio|tiscali|alice|orange|wanadoo|laposte|free|sfr|bluewin|hispeed|telenet|skynet|ziggo|kpnmail|"
+    r"btinternet|sky|talktalk|virginmedia|ntlworld|bigpond|optusnet|xtra|shaw|rogers|sympatico|bell|uol|bol|"
+    r"terra|ig|prodigy|comcast|att|sbcglobal|verizon|cox|charter|earthlink|juno|bellsouth|emirates|eim|"
+    r"omantel|batelco|libero|abv|centrum|azet|freemail|citromail|mynet|e1|ukr|i|bk|list|inbox|lycos)\."
+    r"(?:[a-z]{2,3})(?:\.[a-z]{2})?$")
+
 EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 PHONE_RE = re.compile(
     r"(?<![\w/])(?:"
@@ -130,8 +146,16 @@ PHONE_RE = re.compile(
     r"|\(\d{3}\)\s?\d{3}[\s.-]\d{4}"                     # (970) 555-1234
     r"|\b\d{3}[.-]\d{3}[.-]\d{4}"                         # 970-555-1234
     r"|\b0\d{1,2}[\s-]\d{3}[\s-]\d{4}"                    # UAE/UK local 050 123 4567
+    r"|\b07\d{3}\s?\d{6}\b"                                 # UK mobile 07700 900123
+    r"|\b0\d{2,4}[\s/-]\d{3,4}[\s/-]?\d{3,4}\b"              # DE/FR/IT/ES/IN landlines 030 1234 5678
+    r"|\b0[1-9](?:[\s.]\d{2}){4}\b"                          # FR 06 12 34 56 78
     r")(?![\w/])"
 )
+# "Phone: 9876543210", "WhatsApp +91 98765 43210", "Tel. 0301234567", "Handy: 0151 ..." in any common language
+PHONE_CONTEXT_RE = re.compile(
+    r"(?i)\b(phone|mobile|mob|tel|telephone|cell|whatsapp|call|sms|viber|téléphone|portable|telefon|handy|"
+    r"móvil|movil|celular|teléfono|telefono|cellulare|telemóvel|telefoon|mobiel|телефон|هاتف|جوال|موبايل)"
+    r"(\.?\s*(?:no\.?|number|nr\.?|n°|num\.?)?\s*[:\-]?\s*)(\+?\d[\d\s().-]{6,}\d)")
 _SUFFIX = (r"Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Lane|Ln|Trail|Trl|Court|Ct|Boulevard|Blvd|"
            r"Way|Place|Pl|Circle|Cir|Terrace|Ter|Parkway|Pkwy|Highway|Hwy|Loop|Run|Path|Crescent|Close")
 ADDRESS_RE = re.compile(
@@ -142,6 +166,25 @@ RESIDENCE_RE = re.compile(
     r"\b(?:Villa|Flat|Apartment|Apt\.?)\s*(?:No\.?\s*)?\d+[A-Za-z]?(?:\s*,\s*(?:Street|St\.?|Building|Bldg\.?)\s*\d+)?",
     re.I,
 )
+# Street-name-first languages: "12 rue de la Paix", "Calle Mayor 5", "Via Roma 10", "Rua Augusta, 25"
+_EURO_WORDS = (r"(?:rue|avenue|av\.|boulevard|bd|chemin|allée|impasse|place|quai|calle|c/|avenida|avda\.?|carrer|"
+               r"paseo|plaza|camino|via|viale|piazza|corso|vicolo|rua|travessa|largo|ulica|ul\.|aleja|al\.)")
+_EURO_NAME = (r"\s+(?:(?:de|del|de la|des|du|della|di|da|do|dos|das|la|le|les|l'|d')\s*){0,2}[A-ZÀ-Ý][\wÀ-ÿ'’-]+"
+              r"(?:\s+[A-ZÀ-Ý][\wÀ-ÿ'’-]+){0,3}")
+EURO_STREET_RE = re.compile(
+    r"(?i:\b\d{1,5}[a-z]?,?\s+" + _EURO_WORDS + r")" + _EURO_NAME +            # 12 rue de la Paix
+    r"|(?i:\b" + _EURO_WORDS + r")" + _EURO_NAME + r",?\s*(?:n[º°o]\.?\s*)?\d{1,5}[a-z]?\b")   # Calle Mayor 5
+# Compound street names: "Hauptstraße 12", "Kerkstraat 4", "Storgatan 8", "Østergade 3"
+COMPOUND_STREET_RE = re.compile(
+    r"\b[A-ZÄÖÜÅÆØ][a-zäöüßåæø-]+(?:straße|strasse|str\.|weg|gasse|platz|allee|ring|damm|ufer|steig|"
+    r"straat|laan|gracht|plein|kade|singel|gatan|gata|vägen|veien|vei|gade|vej|stræde|katu|tie)\s+\d{1,4}[a-z]?\b")
+# UK postcode when it follows a street or town in an address line
+UK_POSTCODE_RE = re.compile(r"\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b")
+# South Asia / Gulf / general: "Flat No. 302", "House No 14", "Plot 7", "H.No. 5-6-7", "Door No 12"
+HOUSE_NO_RE = re.compile(r"(?i)\b(?:flat|house|h\.?\s?no|plot|door|apartment|apt|villa|building|bldg|block|sector|"
+                         r"street|st)\s*(?:no\.?|number|#)?\s*[:.]?\s*\d+[a-z]?(?:[-/]\d+[a-z]?)*\b,?"
+                         r"(?:\s*(?:[A-Z][a-z]+\s+)?(?:nagar|colony|road|marg|layout|enclave|phase|block|sector)\b[^,.]{0,30})?")
+
 GPS_RE = re.compile(r"\b-?\d{1,3}\.\d{4,},\s*-?\d{1,3}\.\d{4,}\b")
 
 
@@ -165,7 +208,7 @@ def redact(text: str, mode: str = "strict", business_domains: tuple[str, ...] = 
     def _email(m):
         local, dom = m.group(1).lower(), m.group(2).lower()
         on_biz = any(dom == d or dom.endswith("." + d) for d in business_domains)
-        if dom not in FREE_MAIL and (on_biz or local in ROLE_LOCALPARTS):
+        if dom not in FREE_MAIL and not FREE_MAIL_RE.match(dom) and (on_biz or local in ROLE_LOCALPARTS):
             return m.group(0)
         counts["email"] += 1
         return "[email redacted]"
@@ -186,20 +229,48 @@ def redact(text: str, mode: str = "strict", business_domains: tuple[str, ...] = 
         counts["gps"] += 1
         return "[coordinates redacted]"
 
+    def _phone_ctx(m):
+        if keep_business:
+            return m.group(0)
+        counts["phone"] += 1
+        return m.group(1) + m.group(2) + "[phone redacted]"
+
+    def _postcode(m):
+        # only when it sits in an address line (preceded by a comma or a street word)
+        before = text_ref[0][max(0, m.start() - 40):m.start()]
+        if keep_business or not re.search(r"(?i)(,\s*$|road|street|lane|avenue|close|drive|way|place|redacted\]\s*,?\s*$)", before):
+            return m.group(0)
+        counts["address"] += 1
+        return "[postcode redacted]"
+
     text = EMAIL_RE.sub(_email, text)
+    text = PHONE_CONTEXT_RE.sub(_phone_ctx, text)
     text = PHONE_RE.sub(_phone, text)
+    text = EURO_STREET_RE.sub(_addr, text)
+    text = COMPOUND_STREET_RE.sub(_addr, text)
+    text = HOUSE_NO_RE.sub(_addr, text)
     text = ADDRESS_RE.sub(_addr, text)
     text = RESIDENCE_RE.sub(_addr, text)
+    text_ref = [text]
+    text = UK_POSTCODE_RE.sub(_postcode, text)
     text = GPS_RE.sub(_gps, text)
     for p in protected or []:
         label = p.get("redact_as")
         if not label:
             continue
         for variant in name_variants(p["name"]):
-            pat = re.compile(r"\b" + re.escape(variant) + r"\b", re.I)
-            text, n = pat.subn(label, text)
-            counts["protected_name"] += n
+            folded = "".join((_fold(ch) or ch)[0] for ch in text).lower()
+            pat = re.compile(r"\b" + re.escape(_fold(variant).lower()) + r"\b")
+            spans = [m.span() for m in pat.finditer(folded)]
+            for a_, b_ in reversed(spans):
+                text = text[:a_] + label + text[b_:]
+            counts["protected_name"] += len(spans)
     return text, counts
+
+
+def _fold(s: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
 
 
 def name_variants(name: str) -> list[str]:
