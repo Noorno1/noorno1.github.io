@@ -1,9 +1,12 @@
 # Copy to config.toml and edit. Environment variables override these values.
 [llm]
 # OpenAI-compatible endpoint of the local LLM — take base_url and model from SPEC-FOR-CLAUDE.md
-base_url = "http://127.0.0.1:8080/v1"
+base_url = "http://127.0.0.1:8766/v1"   # local Qwen (OpenAI-compatible)
 model = "local-model"
-loading_max_wait_s = 600   # 503 "Loading": poll with backoff this long, then fail loudly
+loading_max_wait_s = 600   # wait_for_qwen.py / 503 "Loading": wait this long, then fail loudly
+max_tokens = 600           # reasoning models need room; content=null falls back to reasoning_content
+disable_thinking = true    # sends chat_template_kwargs.enable_thinking=false when the server supports it
+wait_script = "tools/wait_for_qwen.py"   # run once before the first request; "" to skip
 
 [paths]
 cases_dir = "~/HermesOps/crime-research/leadchain/cases"

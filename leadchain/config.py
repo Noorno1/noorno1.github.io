@@ -36,11 +36,19 @@ ROBIN_DIR = Path(os.path.expanduser(_get("paths", "robin_dir", "LEADCHAIN_ROBIN"
 WMN_DATA = Path(os.path.expanduser(_get("paths", "wmn_data", "LEADCHAIN_WMN", str(ROOT / "vendor" / "wmn-data.json"))))
 
 # Local LLM (OpenAI-compatible). Set base_url/model from SPEC-FOR-CLAUDE.md.
-LLM_BASE_URL = _get("llm", "base_url", "LEADCHAIN_LLM_URL", "http://127.0.0.1:8080/v1")
+LLM_BASE_URL = _get("llm", "base_url", "LEADCHAIN_LLM_URL", "http://127.0.0.1:8766/v1")
 LLM_MODEL = _get("llm", "model", "LEADCHAIN_LLM_MODEL", "local-model")
 LLM_API_KEY = _get("llm", "api_key", "LEADCHAIN_LLM_KEY", "not-needed")
 LLM_LOADING_MAX_WAIT = float(_get("llm", "loading_max_wait_s", "LEADCHAIN_LLM_MAX_WAIT", 600))
 LLM_TIMEOUT = float(_get("llm", "timeout_s", "LEADCHAIN_LLM_TIMEOUT", 180))
+LLM_MAX_TOKENS = int(_get("llm", "max_tokens", "LEADCHAIN_LLM_MAX_TOKENS", 600))
+# send chat_template_kwargs.enable_thinking=false (dropped automatically if the server rejects it)
+LLM_NO_THINK = str(_get("llm", "disable_thinking", "LEADCHAIN_LLM_NO_THINK", "true")).lower() not in ("0", "false", "no")
+# run before the first request; waits up to loading_max_wait_s, then fails loudly. "" = no wait.
+LLM_WAIT_SCRIPT = _get("llm", "wait_script", "LEADCHAIN_LLM_WAIT_SCRIPT", str(ROOT / "tools" / "wait_for_qwen.py"))
+if LLM_WAIT_SCRIPT and not os.path.isabs(os.path.expanduser(LLM_WAIT_SCRIPT)):
+    LLM_WAIT_SCRIPT = str(ROOT / LLM_WAIT_SCRIPT)
+LLM_WAIT_SCRIPT = os.path.expanduser(LLM_WAIT_SCRIPT) if LLM_WAIT_SCRIPT else ""
 
 # Network politeness
 USER_AGENT = _get("net", "user_agent", "LEADCHAIN_UA",
