@@ -21,5 +21,5 @@ done
 mkdir -p "$DEST/cases"
 if [ ! -x "$DEST/.venv/bin/python" ]; then "$PY" -m venv "$DEST/.venv"; fi
 "$DEST/.venv/bin/pip" install -q -r "$DEST/requirements.txt"
-chmod +x "$DEST/lc" "$DEST/leadchain.py" "$DEST/run_acceptance.sh" "$DEST/LeadChain.command"
+chmod +x "$DEST/lc" "$DEST/leadchain.py" "$DEST/run_acceptance.sh" "$DEST/LeadChain.command" "$DEST"/tools/*.sh "$DEST"/tools/*.py
 echo "installed to $DEST — next: cp config.toml.example config.toml and set the LLM endpoint from SPEC-FOR-CLAUDE.md"

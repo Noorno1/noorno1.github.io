@@ -236,6 +236,9 @@ def cmd_lookup(a):
         if a.country:
             import intl
             c.meta["subject"]["country"] = intl.resolve(a.country) or c.meta["subject"].get("country", "")
+        for al in a.alias or []:
+            if al not in c.meta["subject"].setdefault("aliases", []):
+                c.meta["subject"]["aliases"].append(al)
         for n in a.case_number or []:
             c.meta["subject"].setdefault("case_numbers", [])
             if n not in c.meta["subject"]["case_numbers"]:

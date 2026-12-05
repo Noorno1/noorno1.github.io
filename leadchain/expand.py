@@ -113,6 +113,9 @@ def expand(case, llm, depth_cap: int | None = None, budget: int | None = None, o
         if fp_ok:
             job.step("signals", footprint.confirm_accounts(case, f))
         job.step("corroborate", corroborate_all(case))
+        case.recompute_statuses()
+        import discover
+        job.step("corroborate_cited", discover.corroborate_cited(case))
         if root.status == "expanding":
             root.status = "open"
         case.recompute_statuses()

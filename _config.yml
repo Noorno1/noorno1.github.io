@@ -1,0 +1,4 @@
+# GitHub Pages (Jekyll): do not publish the LeadChain research tool with the website.
+# LeadChain is a standalone project; see leadchain/tools/export_standalone.sh.
+exclude:
+  - leadchain

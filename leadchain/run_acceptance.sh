@@ -11,7 +11,7 @@ echo
 echo "=== 1. CRIME: Watts family murders (convicted offender only) ==="
 C=watts-family-murders
 [ -f "cases/$C/case.json" ] || ./lc new-case --name "Christopher Watts" --alias "Chris Watts" --alias "Christopher Lee Watts" \
-   --profile crime --case-name "Watts family murders" --role convicted --location "Frederick, Colorado" --slug $C
+   --profile crime --case-name "Watts family murders" --role convicted --dob 1985-05-16 --location "Frederick, Colorado" --slug $C
 # victims, relatives and witnesses: protected (no footprint, minors' and relatives' names redacted)
 ./lc add-person $C --name "Shanann Watts" --role victim
 ./lc add-person $C --name "Bella Watts" --role minor
@@ -38,10 +38,11 @@ grep -n "Channel-safe" "cases/$C/report.md"
 ls -la "cases/$C/graph.html" "cases/$C/dossier.pdf"
 echo
 echo "=== 1b. RECORD LOOKUP: name in, record sheet and case file out ==="
-./lc lookup --name "Christopher Watts" --dob 1985-05-16 --location "Frederick, Colorado" --no-obsidian $NOLLM \
-   || echo "LOOKUP FAILED (exit $?)"
+./lc lookup --name "Christopher Watts" --alias "Chris Watts" --alias "Christopher Lee Watts" --dob 1985-05-16 \
+   --location "Frederick, Colorado" --no-obsidian $NOLLM || echo "LOOKUP FAILED (exit $?)"
 grep -n "Status:" cases/christopher-watts-record/record.md
 ls -la cases/christopher-watts-record/dossier.pdf
+./.venv/bin/python tools/check_watts.py christopher-watts-record
 echo
 echo "=== 2. SALES: RAW Coffee Company, Dubai ==="
 S=raw-coffee-company

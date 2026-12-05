@@ -4,3 +4,6 @@ cases/*
 !cases/.keep
 config.toml
 *.tmp-write
+*.bak-*
+acceptance-output-*.txt
+.env

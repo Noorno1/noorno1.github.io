@@ -326,7 +326,9 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
             continue
         _page_events(case, f, ids, url, doc, tier, text, raw_path, status)
     from ingest import corroborate_all
-    stats["corroborated"] = corroborate_all(case) + discover.corroborate_cited(case)
+    stats["corroborated"] = corroborate_all(case)
+    case.recompute_statuses()  # references must be verified before they can corroborate the article citing them
+    stats["corroborated"] += discover.corroborate_cited(case)
     case.recompute_statuses()
     stats["pages"] = fetched
     sheet = write_sheet(case, llm)
