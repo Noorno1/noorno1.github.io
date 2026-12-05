@@ -35,6 +35,15 @@ cases/<slug>/
   graph.html       self-contained offline graph, with a "Download case file (PDF)" button
 ```
 
+## Quick start: double-click
+
+1. Download the project and unzip it.
+2. Double-click **LeadChain.command**. The first time, macOS may ask: right-click it, choose **Open**, then **Open** again.
+3. Type the person's full name, and if you know them, their date of birth and city. A date of birth or age is what rules out other people with the same name.
+4. When the search finishes, the case file PDF and the graph open by themselves. They are saved in `~/HermesOps/crime-research/leadchain/cases/<name>-record/`.
+
+The first run installs LeadChain into `~/HermesOps/crime-research/leadchain` (backing up anything it would replace). Until `config.toml` points at your local LLM, the launcher runs without it.
+
 ## Setup (Mac Studio)
 
 1. Copy the project in place. `install.sh` backs up every file it would overwrite as `name.bak-YYYYMMDD-HHMM`. It never deletes anything.
