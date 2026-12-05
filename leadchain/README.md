@@ -52,11 +52,20 @@ The first run installs LeadChain into `~/HermesOps/crime-research/leadchain` (ba
    cd ~/HermesOps/crime-research/leadchain
    ```
    The installer creates `.venv` with `/opt/homebrew/bin/python3` and installs `requirements.txt`: `maigret`, `sherlock-project`, `trafilatura`, `Pillow` and `reportlab`. No model is downloaded.
-2. Point LeadChain at your local LLM. Use the endpoint and model named in **SPEC-FOR-CLAUDE.md**:
+2. Point LeadChain at your local LLM. The default is the local Qwen at `http://127.0.0.1:8766/v1` (OpenAI-compatible):
    ```sh
-   cp config.toml.example config.toml   # edit [llm] base_url and model
+   cp config.toml.example config.toml   # edit [llm] base_url and model if yours differ
    ```
-   Environment variables override the file. They are `LEADCHAIN_LLM_URL`, `LEADCHAIN_LLM_MODEL`, `LEADCHAIN_CASES`, `LEADCHAIN_OBSIDIAN`, `COURTLISTENER_TOKEN`, `OPENCORPORATES_TOKEN` and `COMPANIES_HOUSE_KEY`. The three API keys are free and optional.
+   - Reasoning models are supported. A reply with `content: null` falls back to `reasoning_content`. `<think>` blocks are stripped. An empty reply fails cleanly instead of crashing.
+   - `max_tokens` defaults to 600. `chat_template_kwargs: {"enable_thinking": false}` is sent, and dropped automatically if the server rejects it.
+   - Before the first request, `tools/wait_for_qwen.py` waits up to 10 minutes for the server, then fails loudly (exit 4).
+   - `--no-llm` never contacts the server.
+
+   Environment variables override the file. They are:
+   - `LEADCHAIN_LLM_URL`, `LEADCHAIN_LLM_MODEL`, `LEADCHAIN_LLM_MAX_TOKENS`, `LEADCHAIN_LLM_WAIT_SCRIPT`;
+   - `LEADCHAIN_CASES`, `LEADCHAIN_OBSIDIAN`, `LEADCHAIN_OBSIDIAN_HUB`, `LEADCHAIN_HERMES_QUEUE`;
+   - `LEADCHAIN_MAX_HANDLES`, `LEADCHAIN_HANDLE_SECONDS`;
+   - `COURTLISTENER_TOKEN`, `OPENCORPORATES_TOKEN` and `COMPANIES_HOUSE_KEY` (free, optional API keys).
 3. Run the tests. They need no network access:
    ```sh
    .venv/bin/python -m unittest discover -s tests -v
@@ -68,20 +77,22 @@ Run every command through `./lc`, which uses the venv.
 
 | Command | What it does |
 |---|---|
-| `./lc lookup --name N [--dob] [--age-range] [--location] [--country] [--alias] [--footprint]` | One step: searches public records for the name and writes record.md, report.md, dossier.pdf and graph.html |
+| `./lc lookup --name N [--dob] [--age-range] [--location] [--country] [--alias] [--case-number] [--footprint] [--vault DIR]` | One step: searches public records for the name and writes record.md, report.md, dossier.pdf and graph.html |
 | `./lc new-case --name N --profile crime\|sales-prospect\|client-research [--case-name] [--alias] [--username] [--dob] [--age-range] [--location] [--country] [--employer] [--role] [--company] [--domain]` | Creates the case and its root lead |
 | `./lc add-person CASE --name N --role victim\|minor\|relative\|witness\|convicted\|charged\|official\|public-figure` | Records a person's role. Protected roles never get a footprint. The names of minors and relatives are redacted everywhere. |
 | `./lc add CASE --type T --summary S [--parent L0001] [--url U]` | Adds a lead by hand |
 | `./lc link CASE PARENT CHILD` | Links two leads |
 | `./lc set-status CASE L0007 verified\|dead\|open\|needs-public-confirm` | Changes a lead's status. Setting `verified` without qualifying evidence is refused. |
 | `./lc set-role CASE charged\|convicted\|...` | Changes the subject's role, for example after checking record.md |
-| `./lc expand CASE [--depth 4] [--budget 60] [--no-llm] [--no-usernames]` | Seeds the footprint, records and media modules, then follows open leads, T1 first |
+| `./lc expand CASE [--depth 4] [--budget 60] [--no-llm] [--no-usernames] [--max-handles 3] [--handle-seconds 90]` | Seeds the footprint, records and media modules, then follows open leads, T1 first. leads.csv and evidence.csv are saved after every new lead |
+| `./lc seed-pack PACK_DIR [--case SLUG]` | Imports a crime research pack's sources (markdown links, bare URLs, CSV `url` columns) as leads; `expand` fetches them |
+| `./lc queue-job CASE [--depth 3] [--budget 80] [--no-llm] [--out DIR]` | Writes a Hermes queue `.job` that waits for Qwen, runs `expand` with caps, then `report` (see BRIEF-leadchain.md) |
 | `./lc footprint CASE [--person N]` | Runs the footprint module on its own |
 | `./lc records CASE` | Runs the records module on its own |
 | `./lc record CASE` | Runs the criminal-record search for an existing crime case and writes record.md |
 | `./lc media CASE [--historic]` | Runs the media module on its own |
 | `./lc image CASE --photo P \| --url U` | Image provenance: EXIF, hashes and reverse-search links |
-| `./lc report CASE [--no-obsidian] [--no-pdf]` | Writes report.md, dossier.pdf, graph.html, prospect.md (sales only) and the Obsidian note |
+| `./lc report CASE [--no-obsidian] [--no-pdf] [--vault DIR]` | Writes report.md, dossier.pdf, graph.html, prospect.md (sales only) and the Obsidian note |
 | `./lc dossier CASE [--out ~/Downloads/file.pdf]` | Writes the case file PDF only, and optionally copies it somewhere |
 | `./lc graph CASE` | Writes graph.html only |
 | `./lc platforms` | Lists every platform and country covered |
@@ -145,7 +156,8 @@ Every link in the PDF is clickable, and lead IDs match leads.csv and the graph. 
 - **footprint.py**: username and web discovery.
   - **platforms.py** covers 60 named platforms. 21 are checked through public APIs or public pages, including GitHub, GitLab, Codeberg, Keybase, Mastodon (10 instances), Bluesky, Hacker News, DEV, Medium, Substack, Linktree, Gravatar, Chess.com, Lichess, Steam, Docker Hub, npm, PyPI, Reddit, Telegram and YouTube. It also searches by name in ORCID, OpenAlex, Apple Podcasts, GitHub, Bluesky and Hacker News. Wikidata account properties become strong signals. Login-walled networks (Instagram, Facebook, LinkedIn, TikTok and others) are recorded only from public cross-links.
   - Username databases run through LeadChain's own fetcher, so robots.txt, rate limits and the request log all apply: WhatsMyName (~690 sites), Sherlock (~470 sites) and Maigret (3,000+ sites, pre-filtered by robots.txt and the guardrails).
-  - It searches the web and news in the subject's country and language (DuckDuckGo region, GDELT source country), Wikipedia in English and the local language (cited references become leads), Wikidata and the Wayback Machine.
+  - It searches the web and news in the subject's country and language (DuckDuckGo region, GDELT source country with a date window), Wikipedia in English and the local language (cited references become leads), and the Wayback Machine.
+  - Usernames: at most 3 handles (`--max-handles`), about 90 s each across all checkers (`--handle-seconds`). Supplied handles come first, then handles a matched source links to the subject. For very common names (for example Christopher Watts), handles guessed from the name are skipped.
   - A username match stays unverified until a second signal confirms it: a cross-link between profiles, a Wikidata identifier, matching bio details, or the same profile-image dHash.
 - **records.py**: worldwide official sources.
   - Worldwide: Interpol red notices, UN Security Council sanctions, GLEIF (company identifiers).
@@ -153,10 +165,18 @@ Every link in the PDF is clickable, and lead IDs match leads.csv and the graph. 
   - United Kingdom: Find Case Law (National Archives).
   - Company registers: OpenCorporates and Companies House (with a free key), and France and Norway (open APIs).
   - **intl.py**: for 42 countries, court and company-register portals that forbid automation are listed as "check by hand" links.
-- **crimerecord.py**: the criminal-record lookup.
+- **identity.py**: is a source about this person or a namesake?
+  - **Matched** means the source has the full name plus at least one of these: a date of birth (any common format) or birth year; an age that fits the date of birth at the source's date (±1); a location (city, county or state, never the country alone); or a known case number (`--case-number`).
+  - An age without a date can only rule a source out. Age alone does not match when the source places the person in a different state.
+  - **Name-only** sources get the status `namesake?`. They are never verified, even from a T1 source, and are listed under "Possible namesakes (not this person)". **Contradicting** sources (another date of birth, an impossible age, another middle initial) are `dead`.
+- **discover.py**: discovery for known cases that does not depend on a search engine.
+  - **Wikipedia.** Articles are found by title (robots.txt blocks the search API), including the case name, with disambiguation pages followed. An article is kept only when it is identity-matched. Its cited references are fetched, and its Wikidata item is taken from the matched article only.
+  - **News when DuckDuckGo answers with its 202 bot challenge.** GDELT (from 2017), Google News RSS for name plus location, and the Wayback CDX index of national and in-state news sites.
+  - **US states.** Department of corrections, state courts and VINELink, as check-by-hand links.
+  - **Rate limits.** Rate-limited sources (429, 403 or 202 from known hosts) back off exponentially and honour `Retry-After`. A source that keeps refusing is skipped for the run and listed as "Sources unavailable during this run".
+- **crimerecord.py**: the criminal-record lookup. It starts from the identity-matched Wikipedia article and its sources, and uses identity.py for every page.
   - It searches court and government sites, then news, for the name with record words (arrested, charged, convicted, sentenced, mugshot, booking), in the subject's country.
   - Each sentence becomes an event (arrest, charge, plea, trial, conviction, sentence, acquittal, wanted), with what, where and when.
-  - **Identity matching.** A source counts only if it names the person *and* agrees on at least one more identifier: age or date of birth, or location. Everything else is listed as a possible namesake and never becomes a fact.
   - Juvenile records are refused: a subject under 18 gets no record search.
   - **Photos** are saved with a rights note: US federal photos are public domain, other government photos need the agency's terms, news photos are the publisher's copyright, and anything unclear is marked *do not publish*. Arrest photos of people not convicted carry a presumed-innocent warning.
   - **Mugshot aggregators** (mugshots.com, bustednewspaper.com, arrests.org, jailbase.com and others) are fetched only after official and news sources. Their listings are T4: always needs-public-confirm, never verified, never channel-safe, and their photos are marked *DO NOT PUBLISH*. Each listing gets a "confirm with the booking agency" lead. Paid record resellers and sex-offender registries stay blocked.
@@ -179,7 +199,10 @@ Every link in the PDF is clickable, and lead IDs match leads.csv and the graph. 
   - The page works on a phone.
 - **dossier.py**: the case file PDF (see above).
 - **report.py**: writes report.md and prospect.md.
-- **obsidian.py**: writes `~/Obsidian/fts-ops/<Case> — <kind> (LeadChain).md`, which links to [[Tabish]], the report, the case file and the graph.
+- **obsidian.py**: writes `<vault>/<Case> — <kind> (LeadChain).md`, which links to the report, the case file and the graph.
+  - The vault comes from `--vault`, `[paths] obsidian_dir` or `LEADCHAIN_OBSIDIAN` (default `~/Obsidian/fts-ops`).
+  - Every case note links to the hub note `[[Tabish]]` (`[obsidian] hub`). The hub lists every case once, and is backed up before a line is appended.
+- **seed_pack.py**, **hermes.py**: the `seed-pack` and `queue-job` commands. See **BRIEF-leadchain.md** for queue agents.
 - **robin_hook.py**: an inactive hook. It can import Robin's JSONL output as T4 leads, which are always needs-public-confirm. LeadChain itself refuses `.onion` hosts.
 
 ## Tiers (worldwide)
@@ -210,6 +233,7 @@ Every link in the PDF is clickable, and lead IDs match leads.csv and the graph. 
 - **Sales scope.** The sales profile collects business identity only and writes `prospect.md`. A write to `~/n8n/data/leads.csv` is refused.
 - **Verification.**
   - `verified` needs a fetched T1 or T2 source, or two independent T3 domains.
+  - Crime profile: a lead found by name search also needs an identity-matched source (see identity.py). Name-only sources are `namesake?`.
   - Accounts also need a second signal.
   - T4 leads are always `needs-public-confirm`.
   - Record events about possible namesakes are never reported as facts.
@@ -218,6 +242,28 @@ Every link in the PDF is clickable, and lead IDs match leads.csv and the graph. 
   - A file is backed up as `name.bak-YYYYMMDD-HHMM` before it is changed. That includes dossier.pdf.
   - Nothing is deleted.
   - Paths under `/Volumes/Private` are refused.
+
+## Standalone repository
+
+LeadChain lives in its own folder and has no dependency on the website around it. `_config.yml` at the site root stops GitHub Pages from publishing it. To give it its own git history and repository:
+
+```sh
+./tools/export_standalone.sh ~/HermesOps/crime-research/leadchain-repo
+cd ~/HermesOps/crime-research/leadchain-repo && gh repo create leadchain --private --source . --push   # optional
+```
+
+`cases/`, `config.toml` and `.env` are git-ignored. Nothing is deleted from the website repository.
+
+## Watts acceptance test (live, on the Mac)
+
+```sh
+cd ~/HermesOps/crime-research/leadchain
+.venv/bin/python -m unittest discover -s tests          # offline tests, including a simulated Watts lookup
+./lc lookup --name "Christopher Watts" --alias "Chris Watts" --alias "Christopher Lee Watts" \
+    --dob 1985-05-16 --location "Frederick, Colorado"    # add --no-llm to skip Qwen
+.venv/bin/python tools/check_watts.py christopher-watts-record   # PASS/FAIL per criterion
+open cases/christopher-watts-record/dossier.pdf
+```
 
 ## Undo
 
@@ -235,7 +281,8 @@ LeadChain never deletes anything, so every undo is a restore or a move:
 - **Login-walled sites.** Instagram, Facebook, LinkedIn, TikTok and X need a login for profile content. LeadChain does not fetch it; only their URLs are recorded, from public cross-links.
 - **Paywalls.** Paywalled news pages are tried through their Wayback copy. If neither works, the lead is marked `dead`.
 - **Maigret** does not read robots.txt itself. LeadChain therefore passes it only the sites whose robots.txt allows the profile URL, at 4 concurrent connections.
-- **GDELT DOC** covers roughly the last 3 months. Older coverage comes from Wikipedia references, DuckDuckGo and archives.
+- **GDELT DOC** archives start in 2017, and LeadChain asks for that whole window. Older coverage comes from Wikipedia references, the Wayback index of news sites and DuckDuckGo.
+- **Google News RSS** links are decoded when they carry the article address. Newer encoded links cannot be opened without a browser, so they stay as T3 "open by hand" mentions.
 - **Missing records.** Many court portals forbid automated searching. They appear as "check by hand" links. Sealed, expunged and offline records are not found, and a missing record does not prove there is none.
 - **Name-only lookups.** A lookup without a date of birth, age range or location cannot rule out namesakes, so its events stay unconfirmed.
 - **PDF scripts.** Right-to-left scripts such as Arabic show unshaped in the PDF.

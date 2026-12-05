@@ -20,7 +20,7 @@ def render(case, depth: int = 3, budget: int = 80, max_handles: int = 3, handle_
     stamp = now_iso().replace(":", "").replace("-", "")
     # each queued lead is at most a few fetches (~45 s with rate limits), plus the username sweeps and setup
     timeout = int(budget * 45 + max_handles * handle_seconds * 2 + 900)
-    values = {"JOB_ID": f"leadchain-expand-{case.slug}-{stamp}", "CASE": case.slug, "WORKDIR": str(config.ROOT),
+    values = {"JOB_ID": f"leadchain-expand-{case.slug}-{stamp}", "CASE": case.slug, "WORKDIR": str(config.ROOT), "CASEDIR": str(case.dir),
               "DEPTH": str(depth), "BUDGET": str(budget), "MAX_HANDLES": str(max_handles),
               "HANDLE_SECONDS": str(int(handle_seconds)), "TIMEOUT_S": str(timeout),
               "PRE": "" if no_llm else "./.venv/bin/python tools/wait_for_qwen.py",

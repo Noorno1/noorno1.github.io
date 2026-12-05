@@ -17,5 +17,5 @@ RETRY_ON_EXIT=4
 PRE={{PRE}}
 CMD=./lc expand {{CASE}} --depth {{DEPTH}} --budget {{BUDGET}} --max-handles {{MAX_HANDLES}} --handle-seconds {{HANDLE_SECONDS}}{{NO_LLM}}
 POST=./lc report {{CASE}}
-OUTPUTS=cases/{{CASE}}/report.md cases/{{CASE}}/dossier.pdf cases/{{CASE}}/graph.html cases/{{CASE}}/leads.csv
+OUTPUTS={{CASEDIR}}/report.md {{CASEDIR}}/dossier.pdf {{CASEDIR}}/graph.html {{CASEDIR}}/leads.csv
 BRIEF=BRIEF-leadchain.md
