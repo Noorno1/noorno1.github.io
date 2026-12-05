@@ -29,7 +29,7 @@ from guardrails import GuardrailError, check_footprint_allowed, check_url
 from image_provenance import hamming, hashes_from_bytes
 from ingest import fetch_with_archive, ingest_url, subject_names
 from net import FetchRefused, Fetcher
-from sources import ddg_search, gdelt_articles, wayback_closest, wiki_page, wiki_search, wikidata_search
+from sources import ddg_search, gdelt_articles, wayback_closest
 from tiers import registered_domain, tier_of
 
 SKIP_CATS = {"xx NSFW xx", "dating"}
@@ -313,8 +313,16 @@ def web_and_news(case, f: Fetcher, llm, name: str, parent_id: str, budget: int =
             t = "mention" if tier_of(hit["url"]) in ("T2", "T3") else "document"
             leads.append(case.add_lead(t, hit["title"], [parent_id], source_url=hit["url"],
                                        found_by="ddg", confidence=0.3 + 0.3 * sc))
+    if case.profile != "sales-prospect":  # DuckDuckGo challenged (HTTP 202)? GDELT, Google News, Wayback CDX
+        import discover
+        for h in discover.news(case, f, parent_id, found_by="news"):
+            if h["url"] in seen:
+                continue
+            seen.add(h["url"])
+            leads.append(case.add_lead("mention", f"{h['title'][:200]}" + (f" [{h['date'][:10]}]" if h.get("date") else ""),
+                                       [parent_id], source_url=h["url"], found_by=h["via"], confidence=0.4))
     gq = f'"{name}"' if case.profile != "sales-prospect" else f'"{(case.meta.get("business") or {}).get("name", name)}"'
-    gdelt = gdelt_articles(f, gq, limit=40)
+    gdelt = gdelt_articles(f, gq, limit=40, start="20170101")
     if c:  # plus coverage published in the subject's own country, any language
         gdelt += gdelt_articles(f, f"{gq} sourcecountry:{c['gdelt']}", limit=30)
     for a in gdelt:
@@ -328,47 +336,13 @@ def web_and_news(case, f: Fetcher, llm, name: str, parent_id: str, budget: int =
 
 
 def reference(case, f: Fetcher, llm, name: str, parent_id: str, max_refs: int = 40) -> list:
-    leads = []
-    from intl import country
-    c = country(case.meta.get("subject", {}).get("country"))
-    langs = ["en"] + [l for l in (c["wiki"] if c else []) if l != "en"][:1]
-    titles = []
-    for lang in langs:
-        titles += [(lang, t) for t in wiki_search(f, f"{name} {case.meta.get('case_name', '')}".strip(), lang=lang)[:2]]
-    if not titles:
-        # fall back to search results that point at Wikipedia
-        titles = [("en", urllib.parse.unquote(h["url"].rsplit("/wiki/", 1)[1]).replace("_", " "))
-                  for h in ddg_search(f, f"{name} site:en.wikipedia.org") if "/wiki/" in h["url"]]
-    for lang, title in titles[:4]:
-        for page in wiki_page(f, title, lang=lang):
-            rel, sc, _ = llm.judge(" | ".join(subject_names(case)), case.meta.get("case_name", ""), page["text"][:4000])
-            if not rel:
-                continue
-            st = ingest_url(case, f, llm, page["url"], parent_id, "wikipedia", max_claims=10,
-                            lead_type="document", title_hint=page["title"])
-            doc = st["doc"]
-            if doc is None:
-                continue
-            # cited references become leads (their own tier); they are fetched by expand
-            for ref in page["refs"][:max_refs * 3]:
-                if len([l for l in leads if l.found_by == "wikipedia:ref"]) >= max_refs:
-                    break
-                if re.search(r"(?i)archive\.org/web|isbn|doi\.org|worldcat|google\.com/books|amazon\.", ref):
-                    continue
-                try:
-                    check_url(ref)
-                except GuardrailError:
-                    continue
-                t = "document" if tier_of(ref) == "T1" else "mention"
-                leads.append(case.add_lead(t, f"Cited in Wikipedia '{page['title']}': {ref}", [doc.lead_id],
-                                           source_url=ref, found_by="wikipedia:ref", confidence=0.4))
-    for ent in wikidata_search(f, name)[:3]:
-        rel, sc, _ = llm.judge(" | ".join(subject_names(case)), case.meta.get("case_name", ""),
-                               f"{ent['label']}: {ent['description']}")
-        if rel:
-            leads.append(case.add_lead("document", f"Wikidata {ent['id']}: {ent['label']} — {ent['description']}",
-                                       [parent_id], source_url=ent["url"], found_by="wikidata", confidence=0.4))
-    return leads
+    """Wikipedia (found by title; identity-matched in the crime profile), its cited references, and the
+    Wikidata item linked from the matched article. See discover.wikipedia."""
+    import discover
+    names = [name] + [a for a in case.subject.get("aliases", []) if a != name] if name == case.subject["name"] else [name]
+    res = discover.wikipedia(case, f, llm, parent_id, found_by="wikipedia", max_refs=max_refs, names=names)
+    case.meta["wikidata_qids"] = sorted(set(case.meta.get("wikidata_qids", [])) | set(res["qids"]))
+    return res["pages"] + res["refs"]
 
 
 def company_site(case, f: Fetcher, llm, parent_id: str) -> list:
@@ -419,8 +393,8 @@ def run(case, f: Fetcher, llm, person: str | None = None, parent_id: str | None 
     handles = candidate_usernames(case, person)
     stats["platforms"] = platforms.run_handles(case, f, handles, fp.lead_id,
                                                business_only=case.profile == "sales-prospect")
-    qids = sorted({re.search(r"(Q\d+)$", l.source_url).group(1) for l in case.leads.values()
-                   if l.found_by == "wikidata" and re.search(r"Q\d+$", l.source_url)})
+    # only Wikidata items linked from an identity-matched article (never a name search: namesakes)
+    qids = sorted(set(case.meta.get("wikidata_qids", [])))
     stats["name_sources"] = platforms.run_names(case, f, llm, person, fp.lead_id, wikidata_ids=qids)
     if usernames:
         n = 0

@@ -34,7 +34,7 @@ from ingest import fetch_with_archive, ingest_url
 import identity
 from intl import country, fold
 from net import FetchRefused, Fetcher
-from sources import ddg_search, gdelt_articles
+from sources import ddg_available, ddg_search, gdelt_articles
 from store import now_iso, safe_write
 from tiers import is_aggregator, registered_domain, tier_of
 
@@ -232,13 +232,19 @@ def search_record_pages(case, f: Fetcher, name: str) -> list[dict]:
                 seen.add(h["url"])
                 hits.append({**h, "via": "ddg"})
     gq = f'"{name}" (arrested OR charged OR sentenced OR convicted)'
-    arts = gdelt_articles(f, gq, limit=40, timespan="")
+    arts = gdelt_articles(f, gq, limit=40, start="20170101")  # GDELT's default window is only 3 months
     if c:
-        arts += gdelt_articles(f, f"{gq} sourcecountry:{c['gdelt']}", limit=30)
+        arts += gdelt_articles(f, f"{gq} sourcecountry:{c['gdelt']}", limit=30, start="20170101")
     for a in arts:
         if a["url"] not in seen:
             seen.add(a["url"])
             hits.append({"url": a["url"], "title": a["title"], "via": "gdelt", "date": a.get("date", "")})
+    import discover
+    if not ddg_available(f):  # DuckDuckGo answered with its bot challenge: use the fallbacks
+        for h in discover.news(case, f, min(case.leads), found_by="news"):
+            if h["url"] not in seen:
+                seen.add(h["url"])
+                hits.append(h)
     return hits
 
 
@@ -255,9 +261,21 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
     name = case.subject["name"]
     root = parent_id or min(case.leads)
     rec = case.add_lead("document", f"Criminal-record search for {name}", [root], found_by="record", confidence=0.9)
+    import discover
     stats = {"official": records.run(case, f, llm, name, rec.lead_id)}
     stats["bop"] = len(bop_inmate(case, f, rec.lead_id))
-    hits = search_record_pages(case, f, name)
+    stats["state_links"] = len(discover.state_links(case, rec.lead_id))
+    # known cases: the identity-matched Wikipedia article and the sources it cites
+    wiki = discover.wikipedia(case, f, llm, rec.lead_id, found_by="record:wikipedia", max_refs=30)
+    stats["wikipedia"] = len(wiki["pages"])
+    for doc in wiki["pages"]:
+        raw_path = next((case.dir / e.raw_file for e in case.evidence_for(doc.lead_id) if e.raw_file), None)
+        text = raw_path.read_text(encoding="utf-8", errors="replace").split("\n---\n", 1)[-1] \
+            if raw_path and raw_path.exists() else ""
+        _page_events(case, f, ids, doc.source_url, doc, tier_of(doc.source_url), text, raw_path, "matched")
+    hits = [{"url": l.source_url, "title": l.summary, "via": "wikipedia-ref", "lead": l} for l in wiki["refs"]]
+    known = {h["url"] for h in hits}
+    hits += [h for h in search_record_pages(case, f, name) if h["url"] not in known]
     # official and established-news pages first, then aggregators
     order = {"T1": 0, "T2": 1, "T4": 2, "T3": 3}
     hits.sort(key=lambda h: order.get(tier_of(h["url"]), 9))
@@ -271,7 +289,9 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
         except GuardrailError:
             continue
         if tier == "T3":
-            case.add_lead("mention", h["title"], [rec.lead_id], source_url=url, found_by=f"record:{h['via']}", confidence=0.2)
+            if not h.get("lead"):
+                case.add_lead("mention", h["title"], [rec.lead_id], source_url=url, found_by=f"record:{h['via']}",
+                              confidence=0.2)
             continue
         fetched += 1
         if is_aggregator(url):
@@ -290,49 +310,59 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
                                   [lead.lead_id], found_by="record:confirm", confidence=0.2)
                 collect_photos(case, f, r, url, ids["names"], lead.lead_id, status == "matched", False)
             continue
-        st = ingest_url(case, f, llm, url, rec.lead_id, f"record:{h['via']}", max_claims=8, title_hint=h["title"])
+        st = ingest_url(case, f, llm, url, rec.lead_id, f"record:{h['via']}", max_claims=8, title_hint=h["title"],
+                        into=h.get("lead"), lead_type=h["lead"].type if h.get("lead") else "document")
         doc = st["doc"]
         if doc is None or st["how"] in ("unreachable", "already"):
             continue
         raw_path = next((case.dir / e.raw_file for e in case.evidence_for(doc.lead_id) if e.raw_file), None)
         text = raw_path.read_text(encoding="utf-8", errors="replace").split("\n---\n", 1)[-1] if raw_path and raw_path.exists() else ""
         status, why = identity_match(ids, text, url=url)
-        doc.notes += f" | identity {status} ({', '.join(why)})"
+        if not identity.parse_note(doc.notes):
+            doc.notes += "; " + identity.note(status, why)
         if status == "mismatch":
             doc.status = "dead"
-            doc.notes += " | different person"
+            doc.notes += " | " + ("subject not named in full" if why[-1] == "full name not found" else "different person")
             continue
-        main = text.split("=== MAIN ARTICLE TEXT ===", 1)[-1]
-        events = 0
-        for s in sentences(main):
-            if not mentions(s, ids["names"]) and not re.match(r"(?i)(he|she|they)\b", s):
-                continue
-            e = event_from_sentence(s)
-            if not e:
-                continue
-            if e["ages"] and all(a < 18 for a in e["ages"]):
-                continue  # juvenile record: excluded
-            note = (f"event={e['event']}; what={e['what']}; where={e['where']}; "
-                    f"when={e['when'].date().isoformat() if e['when'] else ''}{' (year only)' if e['approx'] else ''}; "
-                    f"identity={status}")
-            cl = case.add_lead("claim", s, [doc.lead_id], source_url=url, found_by="record:event",
-                               confidence=0.7 if status == "matched" else 0.35, notes=note)
-            cl.found_by, cl.notes = "record:event", case.clean(note)  # also when the sentence was already a claim
-            ev = case.add_evidence(cl.lead_id, url, "source", {"raw_file": str(raw_path.relative_to(case.dir)) if raw_path else "",
-                                                                  "sha256": next((x.raw_sha256 for x in case.evidence_for(doc.lead_id)), ""),
-                                                                  "fetched_at": now_iso()}, quote=s)
-            ev.tier = tier_of(url)
-            events += 1
-        r, _ = fetch_with_archive(f, url, purpose="record photos") if events or tier == "T1" else (None, "")
-        if r is not None:
-            convicted = any(re.search(EVENTS["conviction"], x, re.I) or re.search(EVENTS["sentence"], x, re.I) for x in [main])
-            collect_photos(case, f, r, url, ids["names"], doc.lead_id, status == "matched", convicted)
+        _page_events(case, f, ids, url, doc, tier, text, raw_path, status)
+    from ingest import corroborate_all
+    stats["corroborated"] = corroborate_all(case) + discover.corroborate_cited(case)
     case.recompute_statuses()
     stats["pages"] = fetched
     sheet = write_sheet(case, llm)
     stats["sheet"] = str(sheet)
     stats["suggested_role"] = suggest_role(case)
     return stats
+
+
+def _page_events(case, f: Fetcher, ids, url: str, doc, tier: str, text: str, raw_path, status: str) -> int:
+    """Record events (arrest, charge, plea, sentence...) from one fetched page, tagged with its identity verdict."""
+    main = text.split("=== MAIN ARTICLE TEXT ===", 1)[-1]
+    events = 0
+    for s in sentences(main):
+        if not mentions(s, ids["names"]) and not re.match(r"(?i)(he|she|they)\b", s):
+            continue
+        e = event_from_sentence(s)
+        if not e:
+            continue
+        if e["ages"] and all(a < 18 for a in e["ages"]):
+            continue  # juvenile record: excluded
+        note = (f"event={e['event']}; what={e['what']}; where={e['where']}; "
+                f"when={e['when'].date().isoformat() if e['when'] else ''}{' (year only)' if e['approx'] else ''}; "
+                f"identity={status}")
+        cl = case.add_lead("claim", s, [doc.lead_id], source_url=url, found_by="record:event",
+                           confidence=0.7 if status == "matched" else 0.35, notes=note)
+        cl.found_by, cl.notes = "record:event", case.clean(note)  # also when the sentence was already a claim
+        ev = case.add_evidence(cl.lead_id, url, "source", {"raw_file": str(raw_path.relative_to(case.dir)) if raw_path else "",
+                                                              "sha256": next((x.raw_sha256 for x in case.evidence_for(doc.lead_id)), ""),
+                                                              "fetched_at": now_iso()}, quote=s)
+        ev.tier = tier_of(url)
+        events += 1
+    r, _ = fetch_with_archive(f, url, purpose="record photos") if events or tier == "T1" else (None, "")
+    if r is not None:
+        convicted = any(re.search(EVENTS["conviction"], x, re.I) or re.search(EVENTS["sentence"], x, re.I) for x in [main])
+        collect_photos(case, f, r, url, ids["names"], doc.lead_id, status == "matched", convicted)
+    return events
 
 
 # ---------------------------------------------------------------- record sheet
@@ -404,6 +434,11 @@ def write_sheet(case, llm=None):
          "A source is counted only if it names this person in full and agrees on at least one more identifier "
          "(date of birth, age at the source's date, location or case number). Record facts come from court, government and established news "
          "sources only. Juvenile records are excluded.", ""]
+    import discover
+    gone = discover.unavailable_note(case)
+    if gone:
+        L += ["**Sources unavailable during this search** (results missing; run again later):", ""] + \
+             [f"- {g}" for g in gone] + [""]
     L += ["## Record events", ""]
     if merged:
         L += ["| When | Event | What | Where | Sources |", "|---|---|---|---|---|"]

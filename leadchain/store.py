@@ -39,6 +39,11 @@ AUTO_SOURCES = ("record:", "courtlistener", "fbi", "interpol", "un-sanctions", "
                 "news", "rss", "wikipedia", "wikidata", "wayback", "internet-archive", "chronicling-america", "commons",
                 "name:", "footprint", "state:", "cdoc")
 GATED_TYPES = {"claim", "document", "mention", "media"}
+
+
+def is_auto(found_by: str) -> bool:
+    """Found by an automated subject search (also when re-fetched by expand: 'expand:ddg')."""
+    return (found_by or "").split("expand:", 1)[-1].startswith(AUTO_SOURCES)
 PROFILES = {"crime", "sales-prospect", "client-research"}
 
 
@@ -340,11 +345,11 @@ class Case:
         tag = __import__("identity").parse_note(lead.notes)
         if tag:
             return tag
-        if lead.type not in GATED_TYPES or not lead.found_by.startswith(AUTO_SOURCES):
+        if lead.type not in GATED_TYPES or not is_auto(lead.found_by):
             return None
-        for pid in lead.parents:  # claims inherit the verdict on the document they came from
+        for pid in lead.parents if lead.type == "claim" else []:  # claims inherit their source page's verdict
             p = self.leads.get(pid)
-            if p is not None and p.type == "document":
+            if p is not None and p.type in GATED_TYPES:
                 t = __import__("identity").parse_note(p.notes)
                 if t:
                     return t

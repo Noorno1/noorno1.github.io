@@ -90,7 +90,7 @@ def ingest_url(case, f: Fetcher, llm, url: str, parent_id: str, found_by: str,
         ev.tier = tier_of(url)
     stats["doc"] = doc
     ident = None
-    if case.profile == "crime" and found_by.startswith(__import__("store").AUTO_SOURCES):
+    if case.profile == "crime" and (__import__("store").is_auto(found_by) or __import__("store").is_auto(doc.found_by)):
         import identity
         ident, why = identity.page_verdict(identity.subject_identifiers(case), r.raw.get("main") or r.raw.get("text", ""), url)
         if not identity.parse_note(doc.notes):
@@ -128,8 +128,11 @@ def corroborate_all(case) -> int:
     """Cross-check claims against every other stored raw page (plain string matching).
     Adds corroboration evidence when another independent source contains the same facts."""
     texts = {}
+    excluded = {e.raw_file for e in case.evidence
+                if e.lead_id in case.leads and case.leads[e.lead_id].status in ("namesake?", "dead")
+                and case.leads[e.lead_id].type in ("document", "mention")}
     for e in case.evidence:
-        if e.raw_file and e.raw_sha256 and e.raw_file not in texts:
+        if e.raw_file and e.raw_sha256 and e.raw_file not in texts and e.raw_file not in excluded:
             p = case.dir / e.raw_file
             if p.exists():
                 texts[e.raw_file] = (e.url, e.tier, e.raw_sha256, e.fetched_at,

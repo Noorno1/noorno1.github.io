@@ -1131,6 +1131,9 @@ class Dossier:
             "<b>Verification.</b> A lead is verified only with a T1 (court or government) or T2 (established news) "
             "source, or two independent T3 sources. T4 items (forums, mugshot aggregators, dark web) always need "
             "public confirmation.",
+            "<b>Identity.</b> A source found by searching for the name counts only if it names the subject in full "
+            "and agrees on a date of birth, an age at the source's date, a location or a case number. Name-only "
+            "sources are listed as possible namesakes and never counted, whatever their tier.",
             "<b>Photos.</b> Photos are kept with their source page and a rights note. Faces are never used to "
             "identify anyone; no face-search services are used.",
             "<b>Limits.</b> Automated search misses records that are offline, sealed, expunged or behind court "
@@ -1139,6 +1142,16 @@ class Dossier:
             "correctly in this PDF.",
         ]
         out += [Paragraph(p, self.S["body"]) for p in paras]
+        import discover
+        gone = discover.unavailable_note(self.case)
+        out.append(self.h2("Sources unavailable during this run"))
+        if gone:
+            out.append(Paragraph("These sources kept refusing (rate limits or bot challenges) after LeadChain backed "
+                                 "off. Their results are missing from this file; run the search again later.",
+                                 self.S["small"]))
+            out += [Paragraph(t(g), self.S["body"]) for g in gone]
+        else:
+            out.append(self.empty("None: every source answered."))
         out.append(Spacer(1, 10))
         out.append(Paragraph(f"Case folder: {t(str(self.case.dir))}", self.S["small"]))
         return out

@@ -89,6 +89,11 @@ def build(case) -> str:
          "date of birth, an age at the source's date, a location or a case number. Name-only sources are listed "
          "under \"Possible namesakes (not this person)\" and never verified.",
          "- Personal phone numbers, emails, home addresses and protected names (minors, relatives) are redacted.", ""]
+    import discover
+    gone = discover.unavailable_note(case)
+    if gone:
+        L += ["> **Sources unavailable during this run** (rate-limited or bot-challenged after backing off; "
+              "their results are missing):"] + [f"> - {g}" for g in gone] + [""]
     if m.get("protected"):
         L += ["> Protected people on this case (no footprint, T1/T2 coverage only): " +
               ", ".join(sorted({p.get('redact_as') or p['role'] for p in m['protected']})), ""]

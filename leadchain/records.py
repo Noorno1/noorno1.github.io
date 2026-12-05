@@ -15,19 +15,6 @@ from guardrails import GuardrailError
 from ingest import ingest_url
 from net import FetchRefused, Fetcher
 
-STATE_PORTALS = {
-    "CO": ("Colorado Judicial Branch — case search (links only)", "https://www.coloradojudicial.gov/"),
-    "TX": ("Texas re:SearchTX", "https://research.txcourts.gov/"),
-    "CA": ("California Courts — find your court", "https://www.courts.ca.gov/find-my-court.htm"),
-    "FL": ("Florida courts — clerk lookup", "https://www.flclerks.com/page/CountyClerks"),
-    "NY": ("New York WebCrims / eCourts", "https://iapps.courts.state.ny.us/webcrim_attorney/"),
-    "AZ": ("Arizona public access", "https://apps.supremecourt.az.gov/publicaccess/"),
-    "PA": ("Pennsylvania UJS portal", "https://ujsportal.pacourts.us/CaseSearch"),
-}
-US_STATES = {"colorado": "CO", "texas": "TX", "california": "CA", "florida": "FL", "new york": "NY",
-             "arizona": "AZ", "pennsylvania": "PA"}
-
-
 def _soft_get(f: Fetcher, url, **kw):
     try:
         return f.get(url, **kw)
@@ -129,15 +116,9 @@ def fbi_wanted(case, f: Fetcher, llm, name: str, parent_id: str) -> list:
 
 def link_only(case, name: str, parent_id: str) -> list:
     """Portals without open APIs: record search links, never scrape."""
-    leads = []
-    loc = (case.subject.get("location") or "").lower()
-    state = next((code for st, code in US_STATES.items() if st in loc), None)
+    import discover
     q = urllib.parse.quote(name)
-    if state and case.profile == "crime":
-        label, url = STATE_PORTALS[state]
-        leads.append(case.add_lead("document", f"State court portal to check by hand: {label}", [parent_id],
-                                   source_url=url, found_by="records:links", confidence=0.2,
-                                   notes="links only — portal terms forbid automated searching"))
+    leads = discover.state_links(case, parent_id)  # state corrections + courts + VINELink (links only)
     if case.profile == "crime":
         leads.append(case.add_lead("document", "NamUs public search (missing/unidentified persons) — check by hand",
                                    [parent_id], source_url="https://namus.nij.ojp.gov/", found_by="records:links",

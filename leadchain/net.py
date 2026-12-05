@@ -3,7 +3,10 @@
 * Checks every URL against guardrails.check_url (blocked sources, login and
   account-recovery endpoints, dark web).
 * Respects robots.txt (urllib.robotparser) for every host.
-* Rate-limits per host.
+* Rate-limits per host. 429 / 503 (and 403 / 202 from known rate-limited
+  hosts, e.g. DuckDuckGo's bot challenge) back off exponentially, honouring
+  Retry-After; a host that keeps refusing is recorded as "unavailable" for the
+  run (Fetcher.unavailable, saved to case.json) and skipped until it cools down.
 * Logs every request (allowed, refused or failed) to cases/<slug>/raw/requests.log.
 * Stores the redacted page text in raw/ with the original SHA-256 and timestamp.
 """
@@ -36,6 +39,24 @@ HOST_INTERVALS = {
     "api.opencorporates.com": 3.0,
 }
 MAX_BYTES = 6_000_000
+# hosts that answer 403 / 202 when they rate-limit or challenge a bot (rather than as a real "forbidden")
+THROTTLE_HOSTS = {"html.duckduckgo.com", "duckduckgo.com", "api.gdeltproject.org", "ws-public.interpol.int",
+                  "www.bop.gov", "web.archive.org", "archive.org", "news.google.com"}
+BACKOFF_BASE = 10.0   # seconds; doubles each retry
+BACKOFF_CAP = 120.0
+COOLDOWN = 600.0      # after giving up, skip the host for this long
+
+
+def is_challenge(status: int, body: bytes, host: str) -> bool:
+    """A bot challenge or rate-limit page served instead of results."""
+    if status == 429:
+        return True
+    head = body[:20000].lower()
+    if "duckduckgo" in host and (status == 202 or b"anomaly-modal" in head or b"bots use duckduckgo" in head):
+        return True
+    if "gdeltproject" in host and b"limit requests" in head:
+        return True
+    return host in THROTTLE_HOSTS and status in (202, 403)
 
 
 class FetchRefused(RuntimeError):
@@ -141,6 +162,10 @@ class Fetcher:
         self._lock = threading.Lock()
         self.count = 0
         self.errors = 0
+        self.sleep = time.sleep
+        self.unavailable: dict[str, dict] = {}   # host -> {status, purpose, at}
+        self._cool: dict[str, float] = {}        # host -> monotonic time until which it is skipped
+        self.last_headers: dict = {}
         ctx = ssl.create_default_context()
         self._opener = urllib.request.build_opener(
             urllib.request.ProxyHandler(), urllib.request.HTTPSHandler(context=ctx))
@@ -159,8 +184,33 @@ class Fetcher:
             last = self._last.get(host, 0.0)
             delta = time.monotonic() - last
             if delta < gap:
-                time.sleep(gap - delta)
+                self.sleep(gap - delta)
             self._last[host] = time.monotonic()
+
+    def cooling(self, host: str) -> bool:
+        """True while a host that kept refusing is being left alone."""
+        return self._cool.get(host, 0.0) > time.monotonic()
+
+    def mark_unavailable(self, host: str, status, purpose: str = "", note: str = ""):
+        self._cool[host] = time.monotonic() + COOLDOWN
+        entry = {"status": str(status), "purpose": purpose, "at": now_iso(),
+                 "note": note or f"rate-limited or challenged (HTTP {status}); skipped for the rest of the run"}
+        self.unavailable[host] = entry
+        self.log("NOTE", host, "UNAVAILABLE", 0, "", f"{entry['note']} {purpose}")
+        try:  # remembered in case.json so the report can say which sources could not be searched
+            self.case.meta.setdefault("unavailable_sources", {})[host] = entry
+        except AttributeError:
+            pass
+
+    @staticmethod
+    def _backoff(attempt: int, retry_after: str | None) -> float:
+        wait = min(BACKOFF_BASE * (2 ** (attempt - 1)), BACKOFF_CAP)
+        if retry_after:
+            try:
+                wait = min(max(wait, float(retry_after)), BACKOFF_CAP * 2)
+            except ValueError:
+                pass
+        return wait
 
     def _raw_get(self, url: str, headers: dict | None = None, timeout=None) -> tuple[int, str, bytes, str]:
         h = {"User-Agent": config.USER_AGENT, "Accept-Encoding": "gzip, deflate",
@@ -172,10 +222,12 @@ class Fetcher:
                 body = r.read(MAX_BYTES + 1)[:MAX_BYTES]
                 enc = r.headers.get("Content-Encoding", "")
                 status, ctype, final = r.status, r.headers.get("Content-Type", ""), r.geturl()
+                self.last_headers = dict(r.headers.items())
         except urllib.error.HTTPError as e:
             body = e.read(MAX_BYTES) if e.fp else b""
             enc = e.headers.get("Content-Encoding", "") if e.headers else ""
             status, ctype, final = e.code, (e.headers.get("Content-Type", "") if e.headers else ""), url
+            self.last_headers = dict(e.headers.items()) if e.headers else {}
         if enc == "gzip":
             try:
                 body = gzip.decompress(body)
@@ -233,6 +285,9 @@ class Fetcher:
                                                    if unreachable else "disallowed by robots.txt ") + purpose)
             raise FetchRefused(f"robots.txt disallows {url}")
         host = urllib.parse.urlparse(url).hostname or ""
+        if self.cooling(host):
+            self.log("GET", url, "SKIP", 0, "", f"host unavailable (cooling down after repeated refusals) {purpose}")
+            raise FetchRefused(f"{host} is unavailable for now (rate-limited)")
         attempt = 0
         while True:
             self._wait(host)
@@ -243,16 +298,29 @@ class Fetcher:
                 self.errors += 1
                 if attempt < retries:
                     attempt += 1
-                    time.sleep(3 * attempt)
+                    self.sleep(3 * attempt)
                     continue
                 raise
             sha = hashlib.sha256(body).hexdigest()
             self.log("GET", url, status, len(body), sha, purpose)
             self.count += 1
-            if status in (429, 502, 503, 504) and attempt < retries:
+            throttled = is_challenge(status, body, host)
+            limit = max(retries, 3) if throttled and retries > 0 else retries  # retries=0 (probes): no waiting
+            if (throttled or status in (502, 503, 504)) and attempt < limit:
                 attempt += 1
-                time.sleep(10 * attempt)
+                wait = self._backoff(attempt, self.last_headers.get("Retry-After"))
+                self.log("NOTE", url, status, 0, "", f"backing off {wait:.0f}s (attempt {attempt}) {purpose}")
+                self.sleep(wait)
                 continue
+            if throttled:
+                self.mark_unavailable(host, status, purpose)
+                resp = Response(final, 429 if status < 400 else status, ctype, body)
+                return resp
+            if status < 400:
+                try:  # the host answered: it is no longer unavailable
+                    (self.case.meta.get("unavailable_sources") or {}).pop(host, None)
+                except AttributeError:
+                    pass
             break
         resp = Response(final, status, ctype, body)
         if final != url:
