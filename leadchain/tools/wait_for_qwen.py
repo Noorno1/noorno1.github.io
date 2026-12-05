@@ -51,19 +51,19 @@ def ready(base: str, model: str, key: str) -> tuple[bool, str]:
 
 
 def wait(base: str, timeout: float = 600, model: str = "local-model", key: str = "not-needed",
-         log=lambda m: print(m, file=sys.stderr), sleep=time.sleep) -> bool:
+         log=lambda m: print(m, file=sys.stderr), sleep=time.sleep) -> tuple[bool, str]:
     base = base.rstrip("/")
     start, delay = time.monotonic(), 2.0
     while True:
         ok, why = ready(base, model, key)
         if ok:
             log(f"[wait_for_qwen] {base} is ready ({why})")
-            return True
+            return True, why
         waited = time.monotonic() - start
         if waited >= timeout:
             log(f"[wait_for_qwen] FAILED: {base} not ready after {waited:.0f}s (limit {timeout:.0f}s): {why}. "
                 f"Start the local model server and try again. The job was NOT run.")
-            return False
+            return False, f"not ready after {waited:.0f}s (limit {timeout:.0f}s): {why}"
         d = min(delay, max(0.5, timeout - waited))
         log(f"[wait_for_qwen] not ready ({why}); retrying in {d:.0f}s ({waited:.0f}/{timeout:.0f}s)")
         sleep(d)
@@ -77,7 +77,7 @@ def main(argv=None) -> int:
     p.add_argument("--timeout", type=float, default=float(os.environ.get("LEADCHAIN_LLM_MAX_WAIT", 600)))
     p.add_argument("--model", default=os.environ.get("LEADCHAIN_LLM_MODEL", "local-model"))
     a = p.parse_args(argv)
-    return 0 if wait(a.url, a.timeout, a.model, os.environ.get("LEADCHAIN_LLM_KEY", "not-needed")) else 2
+    return 0 if wait(a.url, a.timeout, a.model, os.environ.get("LEADCHAIN_LLM_KEY", "not-needed"))[0] else 2
 
 
 if __name__ == "__main__":

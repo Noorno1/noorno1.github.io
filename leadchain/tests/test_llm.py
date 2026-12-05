@@ -123,8 +123,9 @@ class TestWait(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "tools"))
         import wait_for_qwen
         logs = []
-        ok = wait_for_qwen.wait("http://127.0.0.1:9/v1", timeout=0.5, log=logs.append, sleep=lambda s: None)
+        ok, why = wait_for_qwen.wait("http://127.0.0.1:9/v1", timeout=0.5, log=logs.append, sleep=lambda s: None)
         self.assertFalse(ok)
+        self.assertIn("unreachable", why)
         self.assertIn("FAILED", logs[-1])
 
 

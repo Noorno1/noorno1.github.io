@@ -56,15 +56,25 @@ class LLM:
             self.log(f"[llm] wait script {script} not found; skipping the readiness wait")
             self.ready = True
             return
+        if Path(script).resolve() == (config.ROOT / "tools" / "wait_for_qwen.py").resolve():
+            # the bundled waiter runs in-process so its progress goes to this client's log
+            sys.path.insert(0, str(Path(script).parent))
+            import wait_for_qwen
+            ok, why = wait_for_qwen.wait(self.base_url, self.max_wait, self.model, config.LLM_API_KEY,
+                                         log=self.log, sleep=self.sleep)
+            if not ok:
+                raise LLMUnavailable(f"LLM at {self.base_url} {why}. Job NOT finished.")
+            self.ready = True
+            return
         cmd = [sys.executable, str(script), "--url", self.base_url, "--timeout", str(int(self.max_wait)),
                "--model", self.model]
         try:
             proc = subprocess.run(cmd, timeout=self.max_wait + 60)
         except subprocess.TimeoutExpired:
-            raise LLMUnavailable(f"{script} did not finish within {self.max_wait:.0f}s. Job NOT run.") from None
+            raise LLMUnavailable(f"{script} did not finish within {self.max_wait:.0f}s. Job NOT finished.") from None
         if proc.returncode != 0:
             raise LLMUnavailable(f"LLM at {self.base_url} not ready: {script} exited {proc.returncode} after "
-                                 f"waiting up to {self.max_wait:.0f}s. Job NOT run.")
+                                 f"waiting up to {self.max_wait:.0f}s. Job NOT finished.")
         self.ready = True
 
     # ------------------------------------------------------------ transport
