@@ -1,0 +1,287 @@
+"""Polite public fetcher.
+
+* Checks every URL against guardrails.check_url (blocked sources, login and
+  account-recovery endpoints, dark web).
+* Respects robots.txt (urllib.robotparser) for every host.
+* Rate-limits per host.
+* Logs every request (allowed, refused or failed) to cases/<slug>/raw/requests.log.
+* Stores the redacted page text in raw/ with the original SHA-256 and timestamp.
+"""
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import re
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import urllib.robotparser
+import zlib
+from dataclasses import dataclass, field
+from html.parser import HTMLParser
+from pathlib import Path
+
+import config
+from guardrails import GuardrailError, check_url, redact
+from store import now_iso, safe_append
+
+HOST_INTERVALS = {
+    "html.duckduckgo.com": 6.0, "api.gdeltproject.org": 6.0, "archive.org": 4.0,
+    "web.archive.org": 4.0, "www.courtlistener.com": 1.5, "en.wikipedia.org": 1.0,
+    "www.wikidata.org": 1.0, "commons.wikimedia.org": 1.0, "chroniclingamerica.loc.gov": 3.0,
+    "api.opencorporates.com": 3.0,
+}
+MAX_BYTES = 6_000_000
+
+
+class FetchRefused(RuntimeError):
+    """robots.txt or a guardrail refused the request."""
+
+
+@dataclass
+class Response:
+    url: str
+    status: int
+    content_type: str
+    body: bytes
+    text: str = ""
+    title: str = ""
+    links: list[tuple[str, str]] = field(default_factory=list)
+    meta: dict = field(default_factory=dict)
+    raw: dict = field(default_factory=dict)  # raw_file, sha256, fetched_at
+
+    def json(self):
+        return json.loads(self.body.decode("utf-8", errors="replace"))
+
+
+class _Extractor(HTMLParser):
+    SKIP = {"script", "style", "noscript", "svg", "head", "template", "iframe"}
+    BLOCK = {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section",
+             "article", "header", "footer", "blockquote", "pre", "td", "dd", "dt"}
+
+    def __init__(self, base):
+        super().__init__(convert_charrefs=True)
+        self.base, self.parts, self.links, self.meta = base, [], [], {}
+        self._skip, self._title, self.title, self._a = 0, False, "", None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag in self.SKIP and tag != "head":
+            self._skip += 1
+        if tag == "title":
+            self._title = True
+        if tag == "meta":
+            k = (a.get("property") or a.get("name") or "").lower()
+            if k and a.get("content"):
+                self.meta[k] = a["content"]
+        if tag == "link" and a.get("rel") and "me" in a.get("rel", "").split() and a.get("href"):
+            self.links.append((urllib.parse.urljoin(self.base, a["href"]), "rel=me"))
+        if tag == "a" and a.get("href"):
+            self._a = [urllib.parse.urljoin(self.base, a["href"]), ""]
+        if tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP and tag != "head" and self._skip:
+            self._skip -= 1
+        if tag == "title":
+            self._title = False
+        if tag == "a" and self._a:
+            self.links.append((self._a[0], self._a[1].strip()[:120]))
+            self._a = None
+        if tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if self._title:
+            self.title += data
+            return
+        if self._skip:
+            return
+        self.parts.append(data)
+        if self._a is not None:
+            self._a[1] += data
+
+    def text(self) -> str:
+        t = "".join(self.parts)
+        t = re.sub(r"[ \t\r\f\v]+", " ", t)
+        t = re.sub(r"\n\s*\n+", "\n\n", t)
+        return t.strip()
+
+
+def html_to_text(html: str, base: str = "") -> tuple[str, str, list, dict]:
+    ex = _Extractor(base)
+    try:
+        ex.feed(html)
+        ex.close()
+    except Exception:
+        pass
+    return ex.text(), " ".join(ex.title.split()), ex.links, ex.meta
+
+
+class Fetcher:
+    """One fetcher per case run. Thread-safe enough for sequential module use."""
+
+    def __init__(self, case, offline: bool = False):
+        self.case = case
+        self.log_path: Path = case.raw_dir / "requests.log"
+        self.offline = offline
+        self._last: dict[str, float] = {}
+        self._robots: dict[str, urllib.robotparser.RobotFileParser | None] = {}
+        self._lock = threading.Lock()
+        self.count = 0
+        self.errors = 0
+        ctx = ssl.create_default_context()
+        self._opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler(), urllib.request.HTTPSHandler(context=ctx))
+        if not self.log_path.exists():
+            safe_append(self.log_path, "timestamp\tmethod\tstatus\tbytes\tsha256\turl\tnote")
+
+    # ---------------------------------------------------------------- logging
+    def log(self, method, url, status, nbytes=0, sha="", note=""):
+        safe_append(self.log_path, "\t".join(str(x) for x in
+                    (now_iso(), method, status, nbytes, sha[:16], url, note.replace("\t", " "))))
+
+    # ---------------------------------------------------------------- politeness
+    def _wait(self, host: str):
+        gap = HOST_INTERVALS.get(host, config.DEFAULT_MIN_INTERVAL)
+        with self._lock:
+            last = self._last.get(host, 0.0)
+            delta = time.monotonic() - last
+            if delta < gap:
+                time.sleep(gap - delta)
+            self._last[host] = time.monotonic()
+
+    def _raw_get(self, url: str, headers: dict | None = None, timeout=None) -> tuple[int, str, bytes, str]:
+        h = {"User-Agent": config.USER_AGENT, "Accept-Encoding": "gzip, deflate",
+             "Accept": "text/html,application/json;q=0.9,*/*;q=0.5", "Accept-Language": "en"}
+        h.update(headers or {})
+        req = urllib.request.Request(url, headers=h)
+        try:
+            with self._opener.open(req, timeout=timeout or config.HTTP_TIMEOUT) as r:
+                body = r.read(MAX_BYTES + 1)[:MAX_BYTES]
+                enc = r.headers.get("Content-Encoding", "")
+                status, ctype, final = r.status, r.headers.get("Content-Type", ""), r.geturl()
+        except urllib.error.HTTPError as e:
+            body = e.read(MAX_BYTES) if e.fp else b""
+            enc = e.headers.get("Content-Encoding", "") if e.headers else ""
+            status, ctype, final = e.code, (e.headers.get("Content-Type", "") if e.headers else ""), url
+        if enc == "gzip":
+            try:
+                body = gzip.decompress(body)
+            except OSError:
+                pass
+        elif enc == "deflate":
+            try:
+                body = zlib.decompress(body)
+            except zlib.error:
+                pass
+        return status, ctype, body, final
+
+    def robots_allows(self, url: str) -> bool:
+        p = urllib.parse.urlparse(url)
+        key = f"{p.scheme}://{p.netloc}"
+        if key not in self._robots:
+            robots_url = key + "/robots.txt"
+            rp = urllib.robotparser.RobotFileParser()
+            try:
+                self._wait(p.hostname or "")
+                status, _, body, _ = self._raw_get(robots_url, timeout=15)
+                self.log("GET", robots_url, status, len(body), "", "robots.txt")
+                if status >= 500:
+                    rp = None  # server error: treat as disallow-all
+                elif status >= 400:
+                    rp.parse([])  # no robots.txt: allowed
+                else:
+                    rp.parse(body.decode("utf-8", errors="replace").splitlines())
+            except Exception as e:  # unreachable host
+                self.log("GET", robots_url, "ERR", 0, "", f"robots unreachable: {e}")
+                self.errors += 1
+                rp = None
+            self._robots[key] = rp
+        rp = self._robots[key]
+        if rp is None:
+            return False
+        return rp.can_fetch("LeadChain", url)
+
+    # ---------------------------------------------------------------- main entry
+    def get(self, url: str, params: dict | None = None, store: bool = True, purpose: str = "",
+            headers: dict | None = None, retries: int = 2) -> Response:
+        if params:
+            url = url + ("&" if "?" in url else "?") + urllib.parse.urlencode(params, doseq=True)
+        try:
+            check_url(url)
+        except GuardrailError as e:
+            self.log("GET", url, "REFUSED", 0, "", f"guardrail: {e}")
+            raise
+        if self.offline:
+            self.log("GET", url, "OFFLINE", 0, "", purpose)
+            raise FetchRefused("offline mode")
+        if not self.robots_allows(url):
+            unreachable = self._robots.get(f"{urllib.parse.urlparse(url).scheme}://{urllib.parse.urlparse(url).netloc}", 0) is None
+            self.log("GET", url, "ROBOTS", 0, "", ("host unreachable / robots.txt unavailable, not fetched "
+                                                   if unreachable else "disallowed by robots.txt ") + purpose)
+            raise FetchRefused(f"robots.txt disallows {url}")
+        host = urllib.parse.urlparse(url).hostname or ""
+        attempt = 0
+        while True:
+            self._wait(host)
+            try:
+                status, ctype, body, final = self._raw_get(url, headers)
+            except Exception as e:
+                self.log("GET", url, "ERR", 0, "", f"{type(e).__name__}: {e} {purpose}")
+                self.errors += 1
+                if attempt < retries:
+                    attempt += 1
+                    time.sleep(3 * attempt)
+                    continue
+                raise
+            sha = hashlib.sha256(body).hexdigest()
+            self.log("GET", url, status, len(body), sha, purpose)
+            self.count += 1
+            if status in (429, 502, 503, 504) and attempt < retries:
+                attempt += 1
+                time.sleep(10 * attempt)
+                continue
+            break
+        resp = Response(final, status, ctype, body)
+        if final != url:
+            try:
+                check_url(final)
+            except GuardrailError as e:
+                self.log("GET", final, "REFUSED", 0, "", f"redirect: {e}")
+                raise
+        if status >= 400:
+            return resp
+        is_html = "html" in ctype or body[:200].lstrip().lower().startswith((b"<!doctype html", b"<html"))
+        decoded = body.decode(_charset(ctype), errors="replace")
+        if is_html:
+            resp.text, resp.title, resp.links, resp.meta = html_to_text(decoded, final)
+        else:
+            resp.text = decoded
+        if store:
+            resp.raw = self.store_raw(final, resp.text, sha, ctype, resp.title)
+        return resp
+
+    def store_raw(self, url: str, text: str, sha: str, ctype: str = "", title: str = "") -> dict:
+        clean = self.case.clean(text, url)
+        fetched = now_iso()
+        stored_sha = hashlib.sha256(clean.encode()).hexdigest()
+        name = f"{fetched.replace(':', '').replace('-', '')}-{sha[:12]}.txt"
+        path = self.case.raw_dir / name
+        if not path.exists():
+            header = (f"URL: {url}\nTITLE: {title}\nFETCHED_AT: {fetched}\nCONTENT_TYPE: {ctype}\n"
+                      f"SHA256_ORIGINAL: {sha}\nSHA256_STORED_REDACTED: {stored_sha}\n"
+                      f"NOTE: personal phone numbers, emails, home addresses and protected names are "
+                      f"redacted before storage.\n---\n")
+            safe_append(path, header + clean)
+        return {"raw_file": f"raw/{name}", "sha256": sha, "fetched_at": fetched, "text": clean}
+
+
+def _charset(ctype: str) -> str:
+    m = re.search(r"charset=([\w-]+)", ctype or "", re.I)
+    return m.group(1) if m else "utf-8"

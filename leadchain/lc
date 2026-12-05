@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run LeadChain with the project venv (Maigret + Pillow live there).
+DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -x "$DIR/.venv/bin/python" ]; then PY="$DIR/.venv/bin/python"; else PY="${PYTHON:-/opt/homebrew/bin/python3}"; fi
+exec "$PY" "$DIR/leadchain.py" "$@"

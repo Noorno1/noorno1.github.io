@@ -1,0 +1,358 @@
+"""Case storage: case.json, leads.csv, evidence.csv, raw/ and backups.
+
+Rules enforced here:
+  * T4 leads are always needs-public-confirm.
+  * A lead is verified only with fetched evidence from a T1/T2 source, or
+    from two independent (different registered domain) T3 sources.
+  * An account lead also needs a second signal (cross-link, bio match or
+    same profile-image hash) before it can be verified.
+  * Files are backed up (name.bak-YYYYMMDD-HHMM) before they are changed.
+  * Nothing is ever deleted.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+import shutil
+from dataclasses import asdict, dataclass, field, fields
+from datetime import datetime, timezone
+from pathlib import Path
+
+import config
+from guardrails import GuardrailError, check_path, redact
+from tiers import registered_domain, tier_of
+
+LEAD_COLUMNS = ["lead_id", "parent_ids", "case", "type", "summary", "source_url", "source_tier",
+                "status", "confidence", "found_by", "depth", "created_at", "notes"]
+EVIDENCE_COLUMNS = ["lead_id", "url", "tier", "kind", "raw_file", "raw_sha256", "fetched_at", "quote"]
+TYPES = {"person", "account", "post", "mention", "document", "media", "place", "date", "claim", "company"}
+STATUSES = {"open", "expanding", "verified", "dead", "needs-public-confirm"}
+PROFILES = {"crime", "sales-prospect", "client-research"}
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def slugify(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:60] or "case"
+
+
+# ---------------------------------------------------------------- safe file ops
+def backup(path: Path) -> Path | None:
+    """Copy path to path.bak-YYYYMMDD-HHMM before it is edited (once per minute)."""
+    path = check_path(path)
+    if not path.exists():
+        return None
+    stamp = datetime.now().strftime("%Y%m%d-%H%M")
+    dest = path.with_name(f"{path.name}.bak-{stamp}")
+    if not dest.exists():
+        shutil.copy2(path, dest)
+    return dest
+
+
+def safe_write(path: Path, text: str) -> Path:
+    path = check_path(path, write=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        if path.read_text(encoding="utf-8", errors="replace") == text:
+            return path
+        backup(path)
+    tmp = path.with_name(path.name + ".tmp-write")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+    return path
+
+
+def safe_append(path: Path, line: str) -> None:
+    path = check_path(path, write=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(line if line.endswith("\n") else line + "\n")
+
+
+# ---------------------------------------------------------------- data classes
+@dataclass
+class Lead:
+    lead_id: str
+    parent_ids: str
+    case: str
+    type: str
+    summary: str
+    source_url: str = ""
+    source_tier: str = "T3"
+    status: str = "open"
+    confidence: float = 0.3
+    found_by: str = "manual"
+    depth: int = 0
+    created_at: str = field(default_factory=now_iso)
+    notes: str = ""
+
+    @property
+    def parents(self) -> list[str]:
+        return [p for p in self.parent_ids.split(";") if p]
+
+
+@dataclass
+class Evidence:
+    lead_id: str
+    url: str
+    tier: str
+    kind: str  # source | corroboration | signal
+    raw_file: str = ""
+    raw_sha256: str = ""
+    fetched_at: str = ""
+    quote: str = ""
+
+
+# ---------------------------------------------------------------- case
+class Case:
+    def __init__(self, slug: str, base: Path | None = None):
+        self.base = Path(base or config.CASES_DIR)
+        self.slug = slug
+        self.dir = check_path(self.base / slug)
+        self.raw_dir = self.dir / "raw"
+        self.meta_path = self.dir / "case.json"
+        self.leads_path = self.dir / "leads.csv"
+        self.evidence_path = self.dir / "evidence.csv"
+        if not self.meta_path.exists():
+            raise FileNotFoundError(f"no case '{slug}' at {self.dir} (run new-case first)")
+        self.meta = json.loads(self.meta_path.read_text())
+        self.leads: dict[str, Lead] = {}
+        self.evidence: list[Evidence] = []
+        self._load()
+        self._dirty = False
+
+    # -- creation
+    @classmethod
+    def create(cls, name: str, profile: str, case_name: str = "", aliases=(), usernames=(),
+               dob: str = "", age_range: str = "", location: str = "", employer: str = "",
+               role: str = "", company: str = "", domain: str = "", slug: str = "",
+               base: Path | None = None) -> "Case":
+        if profile not in PROFILES:
+            raise ValueError(f"profile must be one of {sorted(PROFILES)}")
+        base = Path(base or config.CASES_DIR)
+        slug = slug or slugify(case_name or company or name)
+        d = check_path(base / slug, write=True)
+        if (d / "case.json").exists():
+            raise FileExistsError(f"case '{slug}' already exists at {d}")
+        (d / "raw").mkdir(parents=True, exist_ok=True)
+        (d / "jobs").mkdir(exist_ok=True)
+        if not role:
+            role = "business-contact" if profile == "sales-prospect" else "unknown"
+        meta = {
+            "slug": slug, "case_name": case_name or name, "profile": profile, "created_at": now_iso(),
+            "subject": {"name": name, "aliases": list(aliases), "usernames": list(usernames),
+                        "dob": dob, "age_range": age_range, "location": location,
+                        "employer": employer, "role": role},
+            "business": {"name": company, "domain": domain},
+            "people": [], "protected": [], "photos": [],
+        }
+        safe_write(d / "case.json", json.dumps(meta, indent=2))
+        c = cls(slug, base)
+        root_type = "company" if profile == "sales-prospect" and company else "person"
+        root_summary = (f"{company} (company); decision-maker: {name}" if root_type == "company"
+                        else f"{name} — case subject ({role})")
+        c.add_lead(root_type, root_summary, parents=[], found_by="new-case", depth=0,
+                   confidence=1.0, notes=f"location={location}; employer={employer}; age={age_range or dob}")
+        c.save()
+        return c
+
+    # -- io
+    def _load(self):
+        if self.leads_path.exists():
+            with self.leads_path.open(newline="", encoding="utf-8") as fh:
+                for row in csv.DictReader(fh):
+                    row["confidence"] = float(row.get("confidence") or 0)
+                    row["depth"] = int(row.get("depth") or 0)
+                    lead = Lead(**{k: row.get(k, "") for k in LEAD_COLUMNS})
+                    self.leads[lead.lead_id] = lead
+        if self.evidence_path.exists():
+            with self.evidence_path.open(newline="", encoding="utf-8") as fh:
+                for row in csv.DictReader(fh):
+                    self.evidence.append(Evidence(**{k: row.get(k, "") for k in EVIDENCE_COLUMNS}))
+
+    def _csv(self, columns, rows) -> str:
+        buf = io.StringIO()
+        w = csv.DictWriter(buf, fieldnames=columns, lineterminator="\n")
+        w.writeheader()
+        for r in rows:
+            w.writerow(r)
+        return buf.getvalue()
+
+    def save(self):
+        self.recompute_statuses()
+        rows = []
+        for lead in sorted(self.leads.values(), key=lambda l: l.lead_id):
+            d = asdict(lead)
+            d["confidence"] = f"{float(lead.confidence):.2f}"
+            rows.append(d)
+        safe_write(self.leads_path, self._csv(LEAD_COLUMNS, rows))
+        safe_write(self.evidence_path, self._csv(EVIDENCE_COLUMNS, [asdict(e) for e in self.evidence]))
+        safe_write(self.meta_path, json.dumps(self.meta, indent=2))
+
+    # -- properties
+    @property
+    def profile(self) -> str:
+        return self.meta["profile"]
+
+    @property
+    def subject(self) -> dict:
+        return self.meta["subject"]
+
+    @property
+    def redact_mode(self) -> str:
+        return "business" if self.profile == "sales-prospect" else "strict"
+
+    def business_domains(self) -> tuple[str, ...]:
+        d = (self.meta.get("business") or {}).get("domain", "")
+        return (registered_domain(d),) if d else ()
+
+    def protected(self) -> list[dict]:
+        return self.meta.get("protected", [])
+
+    def clean(self, text: str, source_url: str = "") -> str:
+        """Redact text for storage in a lead or report."""
+        biz = self.business_domains()
+        on_biz = bool(source_url) and biz and registered_domain(source_url) in biz
+        mode = "business" if (self.redact_mode == "business" and on_biz) else "strict"
+        return redact(text, mode=mode, business_domains=biz, protected=self.protected())[0]
+
+    # -- people
+    def add_person(self, name: str, role: str, redact_as: str = "", aliases=()):
+        from guardrails import PROTECTED_ROLES
+        entry = {"name": name, "role": role, "aliases": list(aliases)}
+        self.meta.setdefault("people", [])
+        self.meta["people"] = [p for p in self.meta["people"] if p["name"].lower() != name.lower()]
+        self.meta["people"].append(entry)
+        if role in PROTECTED_ROLES:
+            if not redact_as and role in {"minor", "child"}:
+                redact_as = "[child victim]"
+            if not redact_as and role == "relative":
+                redact_as = "[relative]"
+            prot = [p for p in self.meta.get("protected", []) if p["name"].lower() != name.lower()]
+            prot.append({"name": name, "role": role, "redact_as": redact_as})
+            self.meta["protected"] = prot
+        self._dirty = True
+
+    # -- leads
+    def next_id(self) -> str:
+        n = max([int(i[1:]) for i in self.leads] or [0]) + 1
+        return f"L{n:04d}"
+
+    def find(self, source_url: str = "", summary: str = "", type_: str = "") -> Lead | None:
+        for l in self.leads.values():
+            if source_url and l.source_url == source_url and (not type_ or l.type == type_) \
+                    and (not summary or l.summary == summary):
+                return l
+            if not source_url and summary and l.summary == summary:
+                return l
+        return None
+
+    def add_lead(self, type_: str, summary: str, parents: list[str], source_url: str = "",
+                 found_by: str = "manual", depth: int | None = None, confidence: float = 0.3,
+                 notes: str = "", status: str = "open", dedupe: bool = True) -> Lead:
+        if type_ not in TYPES:
+            raise ValueError(f"type must be one of {sorted(TYPES)}")
+        if status not in STATUSES:
+            raise ValueError(f"status must be one of {sorted(STATUSES)}")
+        summary = self.clean(" ".join(summary.split()), source_url)[:600]
+        notes = self.clean(notes, source_url)[:1000]
+        if dedupe:
+            ex = self.find(source_url=source_url, summary=summary, type_=type_) if source_url else self.find(summary=summary)
+            if ex:
+                for p in parents:
+                    if p and p not in ex.parents:
+                        ex.parent_ids = ";".join(ex.parents + [p])
+                return ex
+        for p in parents:
+            if p not in self.leads:
+                raise KeyError(f"parent {p} does not exist")
+        if depth is None:
+            depth = min([self.leads[p].depth for p in parents] or [-1]) + 1
+        tier = tier_of(source_url) if source_url else "T3"
+        lead = Lead(self.next_id(), ";".join(parents), self.slug, type_, summary, source_url, tier,
+                    status, round(confidence, 2), found_by, depth, now_iso(), notes)
+        if tier == "T4":
+            lead.status = "needs-public-confirm"
+        self.leads[lead.lead_id] = lead
+        self._dirty = True
+        return lead
+
+    def link(self, parent: str, child: str):
+        if parent not in self.leads or child not in self.leads:
+            raise KeyError("both leads must exist")
+        c = self.leads[child]
+        if parent not in c.parents:
+            c.parent_ids = ";".join(c.parents + [parent])
+
+    def children(self, lead_id: str) -> list[Lead]:
+        return [l for l in self.leads.values() if lead_id in l.parents]
+
+    def add_evidence(self, lead_id: str, url: str, kind: str = "source", raw: dict | None = None,
+                     quote: str = "") -> Evidence:
+        raw = raw or {}
+        for e in self.evidence:
+            if e.lead_id == lead_id and e.url == url and e.kind == kind:
+                return e
+        ev = Evidence(lead_id, url, tier_of(url), kind, raw.get("raw_file", ""), raw.get("sha256", ""),
+                      raw.get("fetched_at", ""), self.clean(quote, url)[:400])
+        self.evidence.append(ev)
+        return ev
+
+    def evidence_for(self, lead_id: str) -> list[Evidence]:
+        return [e for e in self.evidence if e.lead_id == lead_id]
+
+    # -- verification rule
+    def verification_basis(self, lead: Lead) -> tuple[bool, str]:
+        evs = [e for e in self.evidence_for(lead.lead_id) if e.raw_sha256]
+        if lead.source_tier == "T4":
+            return False, "T4 source (needs public confirmation)"
+        strong = [e for e in evs if e.tier in ("T1", "T2") and e.kind != "signal"]
+        t3_domains = {registered_domain(e.url) for e in evs if e.tier == "T3" and e.kind != "signal"}
+        ok = bool(strong) or len(t3_domains) >= 2
+        basis = (f"{strong[0].tier} source {strong[0].url}" if strong
+                 else f"{len(t3_domains)} independent T3 sources" if t3_domains else "no fetched evidence")
+        if lead.type == "account":
+            signals = [e for e in self.evidence_for(lead.lead_id) if e.kind == "signal"]
+            if not signals:
+                return False, "username match only: needs a second signal (cross-link, bio match, image hash)"
+            ok = ok or (len(t3_domains) >= 1 and len({registered_domain(s.url) for s in signals} - t3_domains) >= 1)
+            basis += f"; {len(signals)} confirming signal(s)"
+        return ok, basis
+
+    def recompute_statuses(self):
+        for lead in self.leads.values():
+            if lead.source_tier == "T4":
+                lead.status = "needs-public-confirm"
+                continue
+            if lead.status == "dead":
+                continue
+            ok, _ = self.verification_basis(lead)
+            if ok and lead.status in ("open", "expanding", "verified"):
+                lead.status = "verified"
+                lead.confidence = max(float(lead.confidence), 0.8)
+            elif not ok and lead.status == "verified":
+                lead.status = "open"
+
+    def set_status(self, lead_id: str, status: str, note: str = ""):
+        if status not in STATUSES:
+            raise ValueError(f"status must be one of {sorted(STATUSES)}")
+        lead = self.leads[lead_id]
+        if lead.source_tier == "T4" and status != "needs-public-confirm":
+            raise GuardrailError("T4 leads are always needs-public-confirm")
+        if status == "verified":
+            ok, basis = self.verification_basis(lead)
+            if not ok:
+                raise GuardrailError(f"{lead_id} cannot be verified: {basis}. Needs a fetched T1/T2 "
+                                     f"source or two independent T3 sources.")
+        lead.status = status
+        if note:
+            lead.notes = (lead.notes + " | " if lead.notes else "") + note
+
+
+def list_cases(base: Path | None = None) -> list[str]:
+    base = Path(base or config.CASES_DIR)
+    return sorted(p.name for p in base.iterdir() if (p / "case.json").exists()) if base.exists() else []

@@ -1,0 +1,123 @@
+"""Mechanical text helpers: sentences, claims, dates, corroboration, social links."""
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from urllib.parse import urlparse
+
+MONTHS = ("January|February|March|April|May|June|July|August|September|October|November|December|"
+          "Jan\\.?|Feb\\.?|Mar\\.?|Apr\\.?|Jun\\.?|Jul\\.?|Aug\\.?|Sept?\\.?|Oct\\.?|Nov\\.?|Dec\\.?")
+DATE_RE = re.compile(r"\b(?:(?:" + MONTHS + r")\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{1,2}\s+(?:" + MONTHS +
+                     r")\s+\d{4}|\d{4}-\d{2}-\d{2})\b")
+MONTH_YEAR_RE = re.compile(r"\b(?:" + MONTHS + r")\s+\d{4}\b")
+FACT_WORDS = re.compile(
+    r"(?i)\b(pleaded|pled|plea|sentenced|sentence|charged|charges|convicted|conviction|arrested|arrest|"
+    r"murder|murders|homicide|court|judge|prosecutor|district attorney|life|parole|guilty|police|"
+    r"investigators|confess\w*|affidavit|indict\w*|trial|prison|inmate|custody|reported missing|"
+    r"bodies|found|autopsy|testif\w*|interview|founded|founder|co-founder|ceo|managing director|"
+    r"owner|opened|launched|employees|headquartered|roastery|company)\b")
+STOP = set("""the a an and or of to in on at for with by from as is was were be been are that this these those
+his her their its it he she they them him said says say after before into over about than then also
+which who whom what when where while would could should may might will has have had not but out
+""".split())
+
+SOCIAL_HOSTS = {
+    "instagram.com": "Instagram", "facebook.com": "Facebook", "x.com": "X", "twitter.com": "X",
+    "linkedin.com": "LinkedIn", "tiktok.com": "TikTok", "youtube.com": "YouTube",
+    "pinterest.com": "Pinterest", "threads.net": "Threads", "github.com": "GitHub",
+    "snapchat.com": "Snapchat", "wa.me": "WhatsApp (business)", "t.me": "Telegram",
+}
+
+
+def sentences(text: str) -> list[str]:
+    text = re.sub(r"\s+", " ", text)
+    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z\"“(])", text)
+    return [p.strip() for p in parts if 40 <= len(p.strip()) <= 450]
+
+
+def mentions(sentence: str, names: list[str]) -> bool:
+    s = sentence.lower()
+    for n in names:
+        n = n.lower().strip()
+        if not n:
+            continue
+        if n in s:
+            return True
+        last = n.split()[-1]
+        if len(last) > 3 and re.search(r"\b" + re.escape(last) + r"\b", s):
+            return True
+    return False
+
+
+def claims_from_text(text: str, names: list[str], limit: int = 12) -> list[tuple[str, float]]:
+    """Pick fact-like sentences about the subject. Returns [(sentence, score)]."""
+    out = []
+    seen = set()
+    for s in sentences(text):
+        if not mentions(s, names):
+            continue
+        if re.search(r"(?i)cookie|subscribe|newsletter|advertis|sign up|privacy policy|all rights reserved|"
+                     r"click here|share this|related:|getty images|photo:|image:", s):
+            continue
+        facts = len(FACT_WORDS.findall(s))
+        dates = len(DATE_RE.findall(s)) + len(MONTH_YEAR_RE.findall(s))
+        nums = len(re.findall(r"\b\d+\b", s))
+        score = facts * 1.0 + dates * 1.5 + min(nums, 3) * 0.3
+        if score < 1.5:
+            continue
+        key = " ".join(key_terms(s)[:8])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((s, score))
+    out.sort(key=lambda x: -x[1])
+    return out[:limit]
+
+
+def key_terms(s: str) -> list[str]:
+    toks = re.findall(r"[A-Za-z][A-Za-z'-]+|\d+", s.lower())
+    nums = [t for t in toks if t.isdigit()]
+    words = [t for t in toks if not t.isdigit() and t not in STOP and len(t) >= 5]
+    return nums + sorted(set(words), key=lambda w: (-len(w), w))
+
+
+def corroborates(claim: str, other_text: str, threshold: float = 0.6) -> bool:
+    terms = key_terms(claim)
+    nums = [t for t in terms if t.isdigit()]
+    words = [t for t in terms if not t.isdigit()][:10]
+    if len(words) < 4:
+        return False
+    o = other_text.lower()
+    w_hit = sum(1 for w in words if re.search(r"\b" + re.escape(w) + r"\b", o)) / len(words)
+    n_ok = all(re.search(r"\b" + n + r"\b", o) for n in nums[:3])
+    return w_hit >= threshold and n_ok
+
+
+def find_dates(s: str) -> list[str]:
+    return DATE_RE.findall(s)
+
+
+def parse_date(s: str) -> datetime | None:
+    s = re.sub(r"(st|nd|rd|th),?", ",", s.replace(".", "")).replace(",,", ",")
+    s = re.sub(r"\bSept\b", "Sep", s)
+    for fmt in ("%B %d, %Y", "%b %d, %Y", "%B %d %Y", "%b %d %Y", "%d %B %Y", "%d %b %Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(" ".join(s.replace(",", ", ").split()).replace(" ,", ","), fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def social_links(links: list[tuple[str, str]]) -> dict[str, str]:
+    out = {}
+    for href, _ in links:
+        try:
+            host = (urlparse(href).hostname or "").lower().removeprefix("www.")
+        except ValueError:
+            continue
+        for h, label in SOCIAL_HOSTS.items():
+            if host == h or host.endswith("." + h):
+                path = urlparse(href).path.strip("/")
+                if path and not re.search(r"(?i)share|sharer|intent|dialog|plugins|login", href):
+                    out.setdefault(label, href.split("?")[0])
+    return out

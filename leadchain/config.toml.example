@@ -1,0 +1,19 @@
+# Copy to config.toml and edit. Environment variables override these values.
+[llm]
+# OpenAI-compatible endpoint of the local LLM — take base_url and model from SPEC-FOR-CLAUDE.md
+base_url = "http://127.0.0.1:8080/v1"
+model = "local-model"
+loading_max_wait_s = 600   # 503 "Loading": poll with backoff this long, then fail loudly
+
+[paths]
+cases_dir = "~/HermesOps/crime-research/leadchain/cases"
+obsidian_dir = "~/Obsidian/fts-ops"
+robin_dir = "~/HermesOps/tools/robin"
+
+[net]
+min_interval_s = 2.0       # default per-host delay; busy APIs have longer delays in net.py
+
+[keys]                      # optional free API keys
+courtlistener = ""
+opencorporates = ""
+companies_house = ""
