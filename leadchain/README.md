@@ -122,7 +122,7 @@ open cases/watts-family-murders/graph.html
   - The LLM is used only for relevance and summaries. Fact sentences are extracted by plain code.
   - Corroboration is plain string matching across stored raw pages.
   - If the LLM returns 503 "Loading", it polls with backoff for up to 10 minutes and then fails loudly. The job is marked `failed` and never `finished`.
-- **graph.py**: colour shows status, shape shows tier (T1 square, T2 diamond, T3 dot, T4 triangle). Clicking a node shows its summary, source, parents and children. The footprint is collapsed into a cluster.
+- **graph.py**: an offline "light table" view. Colour shows status and shape shows tier (T1 square, T2 diamond, T3 dot, T4 triangle). Selecting a lead lights up its chain of custody back to the case root and dims the rest. The dossier panel shows the lead text, its source and saved copies, the chain, and the leads that follow from it. You can search and filter by status, the footprint is collapsed into a cluster, and the page works on a phone.
 - **report.py**: report.md and prospect.md. **obsidian.py** writes `~/Obsidian/fts-ops/<Case> — <kind> (LeadChain).md`, which links to [[Tabish]] and to the report.
 - **robin_hook.py**: an inactive hook. It can import Robin's JSONL output as T4 leads, which are always needs-public-confirm. LeadChain itself refuses `.onion` hosts.
 
