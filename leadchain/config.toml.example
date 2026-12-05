@@ -13,6 +13,18 @@ cases_dir = "~/HermesOps/crime-research/leadchain/cases"
 obsidian_dir = "~/Obsidian/fts-ops"
 robin_dir = "~/HermesOps/tools/robin"
 
+[hermes]
+queue_dir = ""              # where `./lc queue-job` writes .job files ("" = cases/<slug>/jobs/)
+
+[obsidian]
+hub = "Tabish"              # every case note links to [[hub]]; the hub note lists every case
+
+[expand]
+depth_cap = 4
+budget = 60
+max_handles = 3             # usernames swept per subject
+seconds_per_handle = 90
+
 [net]
 min_interval_s = 2.0       # default per-host delay; busy APIs have longer delays in net.py
 

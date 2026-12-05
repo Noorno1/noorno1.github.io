@@ -31,6 +31,9 @@ def _get(section: str, key: str, env: str, default):
 
 CASES_DIR = Path(os.path.expanduser(_get("paths", "cases_dir", "LEADCHAIN_CASES", str(ROOT / "cases"))))
 OBSIDIAN_DIR = Path(os.path.expanduser(_get("paths", "obsidian_dir", "LEADCHAIN_OBSIDIAN", "~/Obsidian/fts-ops")))
+_q = _get("hermes", "queue_dir", "LEADCHAIN_HERMES_QUEUE", "")
+HERMES_QUEUE_DIR = Path(os.path.expanduser(_q)) if _q else None
+OBSIDIAN_HUB = _get("obsidian", "hub", "LEADCHAIN_OBSIDIAN_HUB", "Tabish")
 VENV_DIR = Path(os.path.expanduser(_get("paths", "venv_dir", "LEADCHAIN_VENV", str(ROOT / ".venv"))))
 ROBIN_DIR = Path(os.path.expanduser(_get("paths", "robin_dir", "LEADCHAIN_ROBIN", "~/HermesOps/tools/robin")))
 WMN_DATA = Path(os.path.expanduser(_get("paths", "wmn_data", "LEADCHAIN_WMN", str(ROOT / "vendor" / "wmn-data.json"))))

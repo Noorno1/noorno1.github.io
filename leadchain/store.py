@@ -37,7 +37,7 @@ STATUSES = {"open", "expanding", "verified", "dead", "needs-public-confirm", "na
 # automated subject searches whose hits must pass the identity gate (crime profile)
 AUTO_SOURCES = ("record:", "courtlistener", "fbi", "interpol", "un-sanctions", "uk-caselaw", "doj", "ddg", "gdelt",
                 "news", "rss", "wikipedia", "wikidata", "wayback", "internet-archive", "chronicling-america", "commons",
-                "name:", "footprint", "state:", "cdoc")
+                "name:", "footprint", "state:", "cdoc", "seed-pack")
 GATED_TYPES = {"claim", "document", "mention", "media"}
 
 

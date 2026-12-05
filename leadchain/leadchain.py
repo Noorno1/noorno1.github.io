@@ -156,7 +156,7 @@ def cmd_report(a):
         print("case file:", _dossier(c))
     print("graph:", graph.write(c))
     if not a.no_obsidian:
-        print("obsidian:", obsidian.write(c))
+        print("obsidian:", obsidian.write(c, vault=a.vault))
     c.save()
 
 
@@ -258,10 +258,34 @@ def cmd_lookup(a):
     pdf = _dossier(c)
     graph.write(c)
     if not a.no_obsidian:
-        obsidian.write(c)
+        obsidian.write(c, vault=a.vault)
     print((c.dir / "record.md").read_text())
     print(f"\nFiles: {c.dir / 'record.md'} · {c.dir / 'report.md'} · {c.dir / 'graph.html'}"
           + (f" · {pdf}" if pdf else ""))
+
+
+def cmd_seed_pack(a):
+    """Import a crime research pack's sources as leads; `expand` then fetches them."""
+    import seed_pack
+    from store import slugify
+    slug = a.case or slugify(Path(a.pack).expanduser().resolve().name)
+    try:
+        c = Case(slug)
+    except FileNotFoundError:
+        raise RuntimeError(f"no case '{slug}': create it first (./lc new-case ... --slug {slug}) or pass --case") from None
+    res = seed_pack.run(c, Path(a.pack))
+    c.save()
+    print(json.dumps(res, indent=2))
+    print(f"next: ./lc expand {c.slug} --depth 3 --budget {max(40, res['added'] + 20)}", file=sys.stderr)
+
+
+def cmd_queue_job(a):
+    """Write a Hermes queue job (.job) that runs expand for a case with depth/budget caps."""
+    import hermes
+    c = _case(a)
+    path = hermes.write_job(c, depth=a.depth, budget=a.budget, max_handles=a.max_handles,
+                            handle_seconds=a.handle_seconds, no_llm=a.no_llm, out_dir=a.out)
+    print(path)
 
 
 def cmd_list(a):
@@ -359,6 +383,7 @@ def main(argv=None):
     s = sub.add_parser("report")
     s.add_argument("case")
     s.add_argument("--no-obsidian", action="store_true")
+    s.add_argument("--vault", help="Obsidian vault folder (default from config: %s)" % config.OBSIDIAN_DIR)
     s.add_argument("--no-pdf", action="store_true", help="skip dossier.pdf")
     s.set_defaults(fn=cmd_report)
 
@@ -385,6 +410,7 @@ def main(argv=None):
                    help="if matched, verified sources show a charge or conviction, continue into the full footprint")
     s.add_argument("--no-llm", action="store_true")
     s.add_argument("--no-obsidian", action="store_true")
+    s.add_argument("--vault", help="Obsidian vault folder (default from config: %s)" % config.OBSIDIAN_DIR)
     s.set_defaults(fn=cmd_lookup)
 
     s = sub.add_parser("record", help="criminal-record search for an existing crime case")
@@ -401,6 +427,21 @@ def main(argv=None):
 
     s = sub.add_parser("platforms", help="list every platform and country LeadChain covers")
     s.set_defaults(fn=cmd_platforms)
+
+    s = sub.add_parser("seed-pack", help="import the sources of a crime research pack (markdown/CSV) as leads")
+    s.add_argument("pack", help="case pack folder")
+    s.add_argument("--case", help="case slug (default: the pack folder's name)")
+    s.set_defaults(fn=cmd_seed_pack)
+
+    s = sub.add_parser("queue-job", help="write a Hermes queue .job that runs expand with depth/budget caps")
+    s.add_argument("case")
+    s.add_argument("--depth", type=int, default=3)
+    s.add_argument("--budget", type=int, default=80)
+    s.add_argument("--max-handles", type=int, default=config.MAX_HANDLES)
+    s.add_argument("--handle-seconds", type=float, default=config.HANDLE_SECONDS)
+    s.add_argument("--no-llm", action="store_true")
+    s.add_argument("--out", help="queue folder (default: config [hermes] queue_dir)")
+    s.set_defaults(fn=cmd_queue_job)
 
     s = sub.add_parser("list")
     s.set_defaults(fn=cmd_list)
