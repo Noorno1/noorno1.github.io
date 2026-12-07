@@ -394,17 +394,24 @@ def learn_case_facts(case, text: str) -> dict:
 
 # ---------------------------------------------------------------- dates of sources
 def source_date(text: str, url: str = "") -> date | None:
-    """Best guess at when a page was published: a date in its URL, else a dateline near the top."""
+    """When a page was published: a date in its URL, else a DATELINE ("Published Nov. 19, 2018", or a date that
+    opens the article). Dates inside the story (an arrest date, a date of birth) are not publication dates, and an
+    encyclopedia article has none."""
     m = re.search(r"/(19\d{2}|20\d{2})[/-](\d{1,2})[/-](\d{1,2})(?:/|-|$)", url or "")
     if m:
         try:
             return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
         except ValueError:
             pass
+    if re.search(r"wikipedia\.org|wikidata\.org|britannica\.com", url or ""):
+        return None
     from extract import parse_date
     head = text.split("=== MAIN ARTICLE TEXT ===", 1)[-1][:600]
-    for m in re.finditer(r"(?i)\b" + _MON + r"\s+\d{1,2},?\s+\d{4}\b|\b\d{4}-\d{2}-\d{2}\b", head):
-        d = parse_date(m.group(0))
+    dpat = r"(" + _MON + r"\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2})"
+    m = re.search(r"(?i)\b(?:published|updated|posted|last modified|date)\s*(?:on|:)?\s*" + dpat, head) \
+        or re.match(r"(?i)\W{0,5}(?:[A-Z][\w ]{0,30}[,:]\s*)?" + dpat + r"\b(?!\s*\))", head.lstrip())
+    if m:
+        d = parse_date(m.group(1))
         if d:
             return d.date()
     return None
@@ -487,8 +494,11 @@ def page_verdict(ids, text: str, url: str = "") -> tuple[str, list[str]]:
 
 
 def note(status: str, reasons: list[str]) -> str:
-    """The identity tag stored in lead notes."""
-    return f"identity={status} ({', '.join(reasons)})"
+    """The identity tag stored in lead notes. A rejection also carries its reason on its own: rejected=<reason>."""
+    tag = f"identity={status} ({', '.join(reasons)})"
+    if status == "mismatch" and reasons:
+        tag += f"; rejected={reasons[-1].replace(';', ',')}"
+    return tag
 
 
 def parse_note(notes: str) -> str | None:
@@ -497,12 +507,15 @@ def parse_note(notes: str) -> str | None:
 
 
 def reason_of(notes: str) -> str:
-    """The reasons in a lead's identity tag ('' if none)."""
-    m = re.search(r"\bidentity[= ](?:matched|namesake\?|mismatch|unconfirmed)\s*\(([^)]*)\)", notes or "")
+    """The reasons in a lead's identity tag ('' if none); reasons may hold one level of brackets."""
+    m = re.search(r"\bidentity[= ](?:matched|namesake\?|mismatch|unconfirmed)\s*\(((?:[^()]|\([^()]*\))*)\)", notes or "")
     return m.group(1) if m else ""
 
 
 def rejection_reason(notes: str) -> str:
-    """Why a source was rejected as a namesake: the last reason of its identity tag."""
+    """Why a source was rejected as a namesake."""
+    m = re.search(r"\brejected=([^;|]+)", notes or "")
+    if m:
+        return m.group(1).strip()
     r = reason_of(notes)
     return r.split(", ")[-1] if r else ""

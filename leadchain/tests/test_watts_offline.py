@@ -92,7 +92,9 @@ class TestWattsOffline(unittest.TestCase):
             import check_watts
             out = io.StringIO()
             with redirect_stdout(out):
-                code = check_watts.main("christopher-watts-record")
+                # structural checks only: this small fixture does not carry the answer-key facts
+                # (tests/test_watts_answer_key.py runs the full answer-key check on a complete simulation)
+                code = check_watts.main("christopher-watts-record", key_path=None)
             self.assertEqual(code, 0, out.getvalue())
             self.assertGreaterEqual(stats["wikipedia"], 1)
             names = [l for l in c.leads.values() if l.status == "namesake?"]

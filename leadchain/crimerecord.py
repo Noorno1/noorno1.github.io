@@ -27,7 +27,7 @@ import re
 from collections import OrderedDict
 from datetime import date, datetime
 
-from extract import find_dates, mentions, parse_date, sentences
+from extract import DATE_RE, find_dates, mentions, parse_date, sentences
 from guardrails import GuardrailError, check_url
 from image_provenance import hashes_from_bytes
 from ingest import fetch_with_archive, ingest_url
@@ -161,8 +161,15 @@ def event_from_sentence(sentence: str) -> dict | None:
         p = PLACE_RE.search(sentence)
         if p and p.group(1) and not re.match(r"(?i)(the|a|an|his|her|their)\b", p.group(1)):
             where = ", ".join(x.strip() for x in p.groups() if x)
-    dates = find_dates(sentence)
-    when = next((d for d in (parse_date(x) for x in dates) if d), None)
+    # the date that belongs to the event: the first one after its keyword, else the nearest one before it
+    # ("Watts, who pleaded guilty on November 6, was sentenced on November 19" -> the sentence is November 19)
+    kw = re.search((EVENTS if certainty == "fact" else POSSIBLE).get(ev, EVENTS[ev]), sentence, re.I)
+    pos = kw.start() if kw else 0
+    spans = [(m.start(), parse_date(m.group(0))) for m in DATE_RE.finditer(sentence)]
+    spans = [(i, d) for i, d in spans if d]
+    after = [d for i, d in spans if i >= pos]
+    before = [d for i, d in spans if i < pos]
+    when = after[0] if after else (before[-1] if before else None)
     if not when:
         y = re.search(r"\b(?:in|on|since)\s+((?:19|20)\d{2})\b", sentence)
         when = datetime(int(y.group(1)), 1, 1) if y else None
@@ -446,6 +453,12 @@ def learn_facts(case, doc, text: str, raw_path) -> dict:
             probe = identity.CODE_TO_STATE.get(v, v) if key == "custody_state" else v
             words = [w for w in re.findall(r"[a-z0-9]+", probe.lower()) if len(w) > 2][:3]
             quote = next((x for x in sents if all(w in x.lower() for w in words)), "")
+            if not quote and words:  # a short line (a court caption): quote the text around it, as on the page
+                flat = " ".join(main.split())
+                i = flat.lower().find(words[0])
+                if i >= 0:
+                    a_, b_ = max(0, flat.rfind(". ", 0, max(0, i - 80)) + 2 if i > 80 else 0), flat.find(". ", i + 60)
+                    quote = flat[a_:b_ + 1 if b_ > 0 else min(len(flat), i + 200)].strip()
             if not quote:
                 continue
             cl = case.add_lead("claim", quote, [doc.lead_id], source_url=doc.source_url, found_by="record:fact",

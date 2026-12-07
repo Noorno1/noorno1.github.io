@@ -1,0 +1,34 @@
+{
+  "_source": "Independently verified answer key from the Watts review (court record, Weld County DA, AP/CNN/NYT/Greeley Tribune coverage of 19 Nov 2018).",
+  "subject": "Christopher Watts",
+  "aliases": ["Chris Watts", "Christopher Lee Watts"],
+  "dob": "1985-05-16",
+  "location": "Frederick, Colorado",
+  "event_dates": {
+    "arrest": ["2018-08-15"],
+    "plea": ["2018-11-06"],
+    "conviction": ["2018-11-06", "2018-11-19"],
+    "sentence": ["2018-11-19"]
+  },
+  "allowed_fact_events": ["arrest", "charge", "plea", "conviction", "sentence"],
+  "guilty_plea_date": "2018-11-06",
+  "key_facts": [
+    {"id": "arrest", "label": "Arrested 15 Aug 2018", "all": ["arrest"], "any": ["August 15, 2018", "Aug. 15, 2018", "2018-08-15", "15 August 2018"]},
+    {"id": "fired", "label": "Fired by Anadarko the same day", "all": ["Anadarko"], "any": ["fired", "terminated", "dismissed"]},
+    {"id": "plea", "label": "Guilty plea 6 Nov 2018", "all": ["pleaded guilty"], "any": ["November 6, 2018", "Nov. 6, 2018", "2018-11-06", "6 November 2018"]},
+    {"id": "sentence", "label": "Sentenced 19 Nov 2018", "all": ["sentenced"], "any": ["November 19, 2018", "Nov. 19, 2018", "2018-11-19", "19 November 2018"]},
+    {"id": "five_life", "label": "Five life terms without parole", "all": ["life"], "any": ["five life", "5 life"]},
+    {"id": "48_years", "label": "Plus 48 years (unlawful termination of pregnancy)", "all": ["48 years"], "any": ["pregnancy"]},
+    {"id": "12_years", "label": "Plus 12 years x3 (tampering with a body)", "all": ["12 years"], "any": ["tampering"]},
+    {"id": "dob", "label": "Date of birth 16 May 1985", "all": [], "any": ["May 16, 1985", "05/16/1985", "1985-05-16", "16 May 1985"]},
+    {"id": "judge", "label": "Judge Marcelo Kopcow", "all": ["Kopcow"], "any": ["Judge"]}
+  ],
+  "case_numbers": ["2018CR2003", "18CR2003"],
+  "court": "Weld County District Court",
+  "judge": "Marcelo Kopcow",
+  "custody": {"facility": "Dodge Correctional Institution", "town": "Waupun", "state": "WI", "type": "state", "since": "2018-12-05"},
+  "namesakes": [
+    {"match": "77281-510", "why": "BOP federal register entry, age 42, Yazoo City Low II, released 10/15/2025: not the subject (state prison, life sentence)"}
+  ],
+  "wrong_person_markers": ["77281-510", "Yazoo City", "N.D. Ohio", "Toledo, Ohio"]
+}
