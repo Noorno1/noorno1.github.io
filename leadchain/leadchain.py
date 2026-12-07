@@ -111,7 +111,7 @@ def cmd_expand(a):
     from expand import expand
     c = _case(a)
     res = expand(c, _llm(a), depth_cap=a.depth, budget=a.budget, usernames=not a.no_usernames,
-                 wmn_sites=a.wmn_sites, maigret_top=a.maigret_top)
+                 wmn_sites=a.wmn_sites, maigret_top=a.maigret_top, tape=True)
     print(json.dumps(res, indent=2))
     if getattr(a, "evidence", False):
         c = _case(a)

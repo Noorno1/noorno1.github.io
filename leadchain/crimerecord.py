@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sys
 import urllib.parse
 from collections import OrderedDict
 from datetime import date, datetime
@@ -439,6 +440,55 @@ def docket_documents(case, f, llm, parent_id: str, limit: int = 12) -> dict:
     return out
 
 
+def doc_detail_pages(case, f, llm, parent_id: str, limit: int = 3) -> dict:
+    """U3 (bench): a corrections department's PERSON page for the subject, never its search form. Candidates: the
+    department's detail address for a number a matched source stated (discover.DOC_DETAIL), and search hits on the
+    department's own site whose address carries a person number. A page counts as a DOC record only when it is the
+    detail page and matches two anchors itself; otherwise it is kept, labelled, and not counted."""
+    import discover
+    ids = subject_identifiers(case)
+    name = case.subject["name"]
+    states = [x for x in dict.fromkeys([ids.get("custody_state"), ids.get("state")]) if x]
+    cands = []
+    for v in (case.meta.get("case_facts") or {}).get("doc_numbers", []):
+        pre, num = (v.split(" ", 1) + [""])[:2]
+        st = discover.DOC_NUMBER_STATE.get(pre.upper()) or (states[0] if states else None)
+        if st in discover.DOC_DETAIL:
+            label, tmpl = discover.DOC_DETAIL[st]
+            cands.append((st, tmpl.format(num=urllib.parse.quote(num)), label.format(num=num),
+                          f"number {v} stated by a matched source"))
+    for st in states:
+        if st not in discover.STATE_DOC:
+            continue
+        form = discover.STATE_DOC[st][1]
+        host = urllib.parse.urlsplit(form).hostname or ""
+        for h in ddg_search(f, f'"{name}" site:{host}', limit=10):
+            u = h["url"]
+            if u.rstrip("/") != form.rstrip("/") and discover.DOC_DETAIL_RE.search(u) and not discover.DOC_FORM_RE.search(u):
+                cands.append((st, u, f"{discover.STATE_DOC[st][0].split(' — ')[0]} — person page",
+                              "search result on the department's own site"))
+    out = {"candidates": len(cands), "read": 0, "counted": 0, "pages": []}
+    seen = set()
+    for st, url, label, why in cands:
+        if url in seen or len(seen) >= limit:
+            continue
+        seen.add(url)
+        res = ingest_url(case, f, llm, url, parent_id, "record:doc", max_claims=6, title_hint=f"{label} (person page)")
+        doc = res["doc"]
+        if doc is None or res["how"] in ("unreachable", "blocked", "gone"):
+            continue
+        out["read"] += 1
+        ids = _judge_page(case, f, ids, url, tier_of(url), res)
+        matched = identity.parse_note(doc.notes) == "matched"
+        out["counted"] += int(matched)
+        doc.notes += (f"; DOC detail page (the person's record, not the search form), {st}; why fetched: {why}; "
+                      + ("counts: the page itself matches two anchors" if matched
+                         else "NOT counted: the page does not match two anchors"))
+        out["pages"].append({"url": url, "state": st, "counted": matched})
+    case.meta.setdefault("steps", {})["doc_detail"] = out
+    return out
+
+
 # ---------------------------------------------------------------- main
 def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -> dict:
     import records
@@ -448,6 +498,10 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
     case.meta.setdefault("run_date", date.today().isoformat())
     identity.RUN_DATE = date.fromisoformat(case.meta["run_date"])
     case.meta["record_budget"] = budget
+    import config
+    import timing
+    clock = timing.Clock(case, "record", limit=config.CRIME_TIME_LIMIT)
+    replaying = bool(case.meta.get("replay_of"))
     try:
         import trafilatura  # noqa: F401
         has_traf = True
@@ -465,6 +519,7 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
     import discover
     stats = {"official": records.run(case, f, llm, name, rec.lead_id)}
     stats["state_links"] = len(discover.state_links(case, rec.lead_id))
+    clock.mark("official registers")
     # known cases: the identity-matched Wikipedia article and the sources it cites
     wiki = discover.wikipedia(case, f, llm, rec.lead_id, found_by="record:wikipedia", max_refs=30)
     stats["wikipedia"] = len(wiki["pages"])
@@ -475,15 +530,24 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
         _page_events(case, f, ids, doc.source_url, doc, tier_of(doc.source_url), text, raw_path, "matched")
         learn_facts(case, doc, text, raw_path)
     ids = subject_identifiers(case)  # learned case facts are anchors from here on
+    clock.mark("wikipedia seed")
     hits = [{"url": l.source_url, "title": l.summary, "via": "wikipedia-ref", "lead": l} for l in wiki["refs"]]
     known = {h["url"] for h in hits}
     hits += [h for h in search_record_pages(case, f, name) if h["url"] not in known]
     # official and established-news pages first, then aggregators
     order = {"T1": 0, "T2": 1, "T4": 2, "T3": 3}
     hits.sort(key=lambda h: order.get(tier_of(h["url"]), 9))
+    clock.mark("search")
     fetched = 0
     for h in hits:
         if fetched >= budget:
+            break
+        if not replaying and clock.past(0.6):  # U8: most of the time limit used: stop fetching new pages
+            case.meta["record_budget"] = fetched  # recorded, so a replay stops at the same page
+            case.meta["time_cut"] = {"pages_read": fetched, "pages_left": len(hits) - hits.index(h),
+                                     "after_s": round(clock.elapsed())}
+            print(f"[time] record: {round(clock.elapsed())}s used of {clock.limit}s: no more pages are fetched "
+                  f"({len(hits) - hits.index(h)} left unread; recorded in case.json time_cut)", file=sys.stderr)
             break
         url, tier = h["url"], tier_of(h["url"])
         try:
@@ -518,16 +582,21 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
     # federal register AFTER the case facts are known: custody, facility and sentence can contradict a namesake
     # pages saved before the case facts were known are checked again with them (Wikipedia seeds court, judge,
     # case number, facility, custody state and sentence); a page that becomes a match gives its events and facts
+    clock.mark("pages")
     stats["reassessed"] = refresh_identity(case, f)
     # F1 (retest 5): facts that independent verified news pages agree on (the case number, the facility) are learned
     # BEFORE the docket and DOC steps, which need them
     stats["agreed_facts"] = agreement_round(case, f)
+    clock.mark("identity and agreement")
     stats["bop"] = len(bop_inmate(case, f, rec.lead_id))
     links = discover.custody_links(case, rec.lead_id)
     steps = case.meta.get("steps") or {}
-    stats["custody"] = {"states_searched": steps.get("doc_lookup", []), "links_added": len(links)}
+    stats["custody"] = {"states_searched": steps.get("doc_lookup", []), "links_added": len(links),
+                        "detail_pages": doc_detail_pages(case, f, llm, rec.lead_id)}
+    clock.mark("custody (BOP, DOC)")
     links = discover.court_docket(case, rec.lead_id)
     docs = docket_documents(case, f, llm, rec.lead_id)
+    clock.mark("court documents")
     steps = case.meta.get("steps") or {}
     stats["docket"] = {**(steps.get("court_docket") or {}), "links_added": len(links), "documents_read": docs["read"]}
     stats["reassessed"] += refresh_identity(case, f)
@@ -541,6 +610,8 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
         for k, v in late.items():
             stats["agreed_facts"].setdefault(k, []).extend(v)
         discover.custody_links(case, rec.lead_id)
+        if late.get("doc_numbers") or late.get("custody_state"):
+            stats["custody"]["detail_pages_late"] = doc_detail_pages(case, f, llm, rec.lead_id)
         n_before = len(case.leads)
         discover.court_docket(case, rec.lead_id)
         if late.get("case_numbers"):
@@ -553,7 +624,10 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
         stats["corroborated"] += corroborate_all(case)
         case.recompute_statuses()
     stats["pages"] = fetched
+    clock.mark("corroboration and late facts")
     sheet = write_sheet(case, llm)
+    clock.mark("record sheet")
+    stats["timings"] = clock.finish()
     stats["sheet"] = str(sheet)
     stats["suggested_role"] = suggest_role(case)
     return stats

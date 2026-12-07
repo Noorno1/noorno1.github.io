@@ -228,7 +228,7 @@ def build_prospect(case) -> str:
          "## Company", "",
          f"- **Name:** {biz.get('name')}",
          f"- **Website:** https://{biz.get('domain')}/" if biz.get("domain") else "- **Website:** unknown",
-         f"- **Location:** {m['subject'].get('location') or 'see website'}", ""]
+         f"- **Search area (input, not a finding):** {m['subject'].get('location') or 'none given'}", ""]
     L += ["## Decision-maker", "", f"- **Name:** {person}"]
     if role_claims:
         r = ROLE_RE.search(role_claims[0].summary).group(0)

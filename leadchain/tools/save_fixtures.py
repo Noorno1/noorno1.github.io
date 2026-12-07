@@ -18,6 +18,13 @@ only, already redacted, no request headers, so no token or key) as tests/fixture
 `tools/check_watts_evidence.py --offline` and the tests run on the real answers instead of the simulated ones:
   .venv/bin/python tools/save_fixtures.py --case christopher-watts-record --evidence
 
+Any case (U6, usefulness bench): without --domains, the domains are the case's own identity-matched or verified
+T1/T2 pages that have an HTML copy. Fixtures for a case other than the Watts lookup go to tests/fixtures/live/<slug>/
+(the extractor test reads only tests/fixtures/live/*.html.gz). --bundle copies the case's replay material (case.json,
+leads.csv, raw/ text copies, raw/html/, raw/tape/, raw/requests.log; all redacted when saved) to
+tests/fixtures/cases/<slug>/ so `tools/bench_replay.py tests/fixtures/cases/<slug>` runs without the Mac's cases/:
+  .venv/bin/python tools/save_fixtures.py --case dalia-dippolito-record --bundle
+
 An existing fixture is never overwritten unless --force or --refresh is given. --refresh replaces a fixture when the
 case holds a different (newer) copy of the page, unless the new copy is itself unusable (subject's name missing,
 under 3000 characters). Replaced files are kept in fixtures-backup/ (outside tests/, so no test ever reads them).
@@ -139,6 +146,54 @@ def _write(src: Path, dest: Path, force: bool, refresh: bool = False) -> bool:
     return True
 
 
+WATTS_SLUG = "christopher-watts-record"
+
+
+def case_domains(case_dir: Path, limit: int = 8) -> list[str]:
+    """Registered domains of the case's identity-matched or verified T1/T2 pages that have an HTML copy, most first."""
+    import csv
+    from collections import Counter
+    good = set()
+    p = case_dir / "leads.csv"
+    if p.exists():
+        with p.open(encoding="utf-8", newline="") as fh:
+            for r in csv.DictReader(fh):
+                if r.get("source_tier") in ("T1", "T2") and (r.get("status") == "verified"
+                                                             or "identity=matched" in (r.get("notes") or "")):
+                    good.add(r.get("source_url") or "")
+    n = Counter(registered_domain(original_url(x["url"])) for x in raw_index(case_dir)
+                if x["html"] and original_url(x["url"]) in good)
+    return [d for d, _ in n.most_common(limit)]
+
+
+def bundle(case_dir: Path, out: Path, force: bool = False) -> list[Path]:
+    """The replay material of a case (already redacted when it was saved), checked again for protected names."""
+    import protect
+    from store import Case
+    c = Case(case_dir.name, case_dir.parent)
+    leaks = {k: v for k, v in protect.scan(c).get("leaks", {}).items() if k.startswith(("raw/", "case.json", "leads.csv"))}
+    if leaks:
+        print(f"refused: protected names found in {sorted(leaks)[:5]}; nothing copied")
+        return []
+    saved = []
+    names = ["case.json", "leads.csv", "raw/requests.log"]
+    files = [case_dir / n for n in names] + sorted((case_dir / "raw").glob("*.txt")) + \
+        sorted((case_dir / "raw" / "html").glob("*")) + sorted((case_dir / "raw" / "tape").glob("*"))
+    for src in files:
+        if not src.is_file():
+            continue
+        dest = out / src.relative_to(case_dir)
+        if dest.exists() and not force:
+            print(f"  kept {dest} (exists; --force replaces it, the old file goes to fixtures-backup/)")
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            backup_fixture(dest)
+        shutil.copy2(src, dest)
+        saved.append(dest)
+    return saved
+
+
 def from_case(case_dir: Path, domains: list[str], force: bool = False, refresh: bool = False) -> list[Path]:
     saved = []
     idx = raw_index(case_dir)
@@ -211,8 +266,10 @@ def evidence_answers(case_dir: Path, out: Path, force: bool = False, refresh: bo
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--case", required=True, help="case slug (cases/<slug>)")
-    ap.add_argument("--domains", nargs="*", default=["nzherald.co.nz", "cbsnews.com", "thedenverchannel.com",
-                                                     "people.com", "news24.com"])
+    ap.add_argument("--domains", nargs="*", default=None,
+                    help="domains to save (default: the case's matched or verified T1/T2 pages with an HTML copy)")
+    ap.add_argument("--bundle", action="store_true",
+                    help="copy the case's redacted replay material to tests/fixtures/cases/<slug>/ (for bench_replay)")
     ap.add_argument("--url", nargs="*", default=[])
     ap.add_argument("--force", action="store_true", help="replace existing fixtures (old files go to fixtures-backup/)")
     ap.add_argument("--refresh", action="store_true",
@@ -230,6 +287,17 @@ def main(argv=None) -> int:
     if not (case_dir / "case.json").exists():
         print(f"no case at {case_dir}: run the ./lc lookup command first")
         return 2
+    if a.bundle:
+        out = Path(a.out).expanduser().resolve() if a.out else ROOT / "tests" / "fixtures" / "cases" / a.case
+        saved = bundle(case_dir, out, a.force)
+        print(f"{len(saved)} file(s) written to {out}" + (f"; replay: .venv/bin/python tools/bench_replay.py {out}"
+                                                          if saved else ""))
+        return 0 if saved else 1
+    if not a.out and a.case != WATTS_SLUG:
+        OUT = OUT / a.case  # the Watts extractor fixtures stay as they are
+    if a.domains is None:
+        a.domains = case_domains(case_dir)
+        print(f"domains from the case's matched / verified T1-T2 pages: {', '.join(a.domains) or 'none'}")
     if a.evidence:
         out = Path(a.out).expanduser().resolve() if a.out else ROOT / "tests" / "fixtures" / "evidence" / "http"
         print(f"writing evidence fixtures to {out}")

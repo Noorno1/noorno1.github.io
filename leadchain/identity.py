@@ -594,6 +594,10 @@ CHARGE_PLAIN_RE = re.compile(r"(?i)\b(?:charged with|convicted of|found guilty o
 CHARGE_HEDGE_RE = re.compile(r"(?i)\b(?:could|may|might|would|will|faces?|facing|if|potential|possible|seek)\b[^.;]{0,40}$")
 
 
+DOC_NUM_RE = re.compile(r"(?i)\b(Florida Department of Corrections|FDC|DC|IDOC|CDOC|TDCJ|CDCR|WDOC|DOC|inmate|offender)"
+                        r"\s+(?:(?:ID|identification|register)\s+)?(?:number|no\.?|#)\s*:?\s*#?\s*([A-Z]?\d{4,8}[A-Z]?)\b")
+
+
 def _crime_key(crime: str) -> str:
     return re.sub(r"[^a-z]", "", fold(crime))[:40]
 
@@ -611,6 +615,8 @@ def fact_sig(key: str, value: str) -> str:
     if key == "case_numbers":
         k = case_key(value)
         return "-".join(map(str, k)) if k else fold(value)
+    if key == "doc_numbers":
+        return re.sub(r"[^0-9a-z]", "", fold(value.split(" ", 1)[-1]))
     if key == "charges":  # "5 counts of first-degree murder" / "solicitation of first-degree murder"
         m = re.match(r"(\d+) counts? of (.+)", value)
         return f"{m.group(1)}:{_crime_key(m.group(2))}" if m else f"?:{_crime_key(value)}"
@@ -709,6 +715,10 @@ def learn_case_facts(case, text: str, allow=None, names: list[str] | None = None
         n = str(_NUMWORD.get(n, n))
         each = re.search(r"(?i)\beach\b", m.group(0))
         add("sentence_terms", f"{n} years{' each' if each else ''} for {' '.join(m.group(2).split()).lower()}")
+    # U3: a corrections department's number for the subject ("DC number 123456", "IDOC #123456"): the key to the
+    # department's person page. Recorded, never an identity anchor; the person page must match two anchors itself.
+    for m in DOC_NUM_RE.finditer(text):
+        add("doc_numbers", f"{m.group(1).upper().replace('FLORIDA DEPARTMENT OF CORRECTIONS', 'FDC')} {m.group(2)}")
     # U2: prosecutor, prosecuting office, investigating agencies, charges with counts
     subject_words = {w for n in (names or []) for w in n.split()}
     for m in PROSECUTOR_RE.finditer(text):

@@ -7,6 +7,8 @@ LLM 503 "Loading" that lasts longer than 10 minutes, the job is marked
 """
 from __future__ import annotations
 
+import sys
+
 import json
 import time
 import traceback
@@ -65,14 +67,31 @@ def run_job(case, kind: str, params: dict, fn):
 
 
 def expand(case, llm, depth_cap: int | None = None, budget: int | None = None, offline: bool = False,
-           seed_modules: bool = True, usernames: bool = True, wmn_sites: int = 0, maigret_top: int = 300):
+           seed_modules: bool = True, usernames: bool = True, wmn_sites: int = 0, maigret_top: int = 300,
+           tape: bool = False, fetcher=None):
+    """tape: record every answer (redacted) and Qwen's answers for tools/bench_replay.py. fetcher: a prepared
+    Fetcher (the replay's tape-backed one)."""
     depth_cap = config.DEFAULT_DEPTH_CAP if depth_cap is None else depth_cap
     budget = config.DEFAULT_BUDGET if budget is None else budget
     params = {"depth_cap": depth_cap, "budget": budget, "llm": llm.enabled, "usernames": usernames}
 
     def body(job: Job):
         llm.health()  # fail loudly before any work if the local LLM is unusable
-        f = Fetcher(case, offline=offline)
+        import timing
+        replaying = bool(case.meta.get("replay_of"))
+        clock = timing.Clock(case, "expand", limit=config.PROSPECT_TIME_LIMIT if case.profile == "sales-prospect"
+                             else None)
+        f = fetcher or Fetcher(case, offline=offline)
+        if tape and not replaying:  # U6: a replay can repeat this run exactly
+            from datetime import date
+            case.meta["run_date"] = date.today().isoformat()
+            case.meta["pre_run_leads"] = len(case.leads)
+            case.meta["expand_params"] = {"depth_cap": depth_cap, "budget": budget, "usernames": usernames,
+                                          "wmn_sites": wmn_sites, "maigret_top": maigret_top,
+                                          "seed_modules": seed_modules}
+            f.start_tape()
+            if getattr(llm, "enabled", False) and hasattr(llm, "start_tape"):
+                llm.start_tape(case)
         root = case.leads[min(case.leads)]
         subject = case.subject["name"]
         try:
@@ -87,12 +106,23 @@ def expand(case, llm, depth_cap: int | None = None, budget: int | None = None, o
                 job.step("footprint", footprint.run(case, f, llm, subject, root.lead_id, usernames=usernames,
                                                     wmn_sites=wmn_sites, maigret_top=maigret_top))
                 case.save()
+                clock.mark("footprint")
             job.step("records", records.run(case, f, llm, subject, root.lead_id))
+            clock.mark("records")
             job.step("media", media.run(case, f, llm, parent_id=root.lead_id))
+            clock.mark("media")
             case.save()
         processed = 0
         started = time.monotonic()
+        cut = (case.meta.get("time_cut") or {}).get("expand_processed") if replaying else None
         while processed < budget:
+            if cut is not None and processed >= cut:
+                break  # the live run stopped here for time: the replay stops at the same lead
+            if cut is None and not replaying and clock.past(0.7):  # U8: most of the time limit used
+                case.meta.setdefault("time_cut", {})["expand_processed"] = processed
+                print(f"[time] expand: {round(clock.elapsed())}s used of {clock.limit}s: no more pages are "
+                      f"fetched (recorded in case.json time_cut)", file=sys.stderr)
+                break
             queue = [l for l in case.leads.values()
                      if l.status == "open" and l.depth < depth_cap and l.type in ("mention", "document")
                      and l.source_url.startswith("http") and not case.evidence_for(l.lead_id)
@@ -110,6 +140,7 @@ def expand(case, llm, depth_cap: int | None = None, budget: int | None = None, o
             processed += 1
             if processed % 5 == 0:
                 case.save()
+        clock.mark("pages")
         if fp_ok:
             job.step("signals", footprint.confirm_accounts(case, f))
         job.step("corroborate", corroborate_all(case))
@@ -119,6 +150,8 @@ def expand(case, llm, depth_cap: int | None = None, budget: int | None = None, o
         if root.status == "expanding":
             root.status = "open"
         case.recompute_statuses()
+        clock.mark("corroboration")
+        clock.finish()
         if f.count == 0 and f.errors > 0:
             raise RuntimeError(f"no public source was reachable ({f.errors} network errors, see "
                                f"raw/requests.log); job NOT finished")

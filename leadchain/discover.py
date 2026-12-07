@@ -38,14 +38,22 @@ STATE_DOC = {
     "NY": ("New York DOCCS — incarcerated lookup", "https://nysdoccslookup.doccs.ny.gov/"),
     "PA": ("Pennsylvania DOC — inmate locator", "https://inmatelocator.cor.pa.gov/"),
     "MI": ("Michigan DOC — offender tracking (OTIS)", "https://mdocweb.state.mi.us/otis2/otis2.aspx"),
-    "ID": ("Idaho Department of Correction — resident/client search (on the IDOC site)", "https://www.idoc.idaho.gov/"),
+    "ID": ("Idaho Department of Correction — resident/client search", "https://www.idoc.idaho.gov/resident-client-search/"),
 }
 # A state DOC person page (not the search form), by the department's own number, where the address pattern is public.
 # Fetched only when a matched source states the number; it counts only if the page itself matches two anchors.
 DOC_DETAIL = {
     "FL": ("Florida Department of Corrections — offender detail (DC number {num})",
            "https://pubapps.fdc.myflorida.com/OffenderSearch/detail.aspx?Page=Detail&DCNumber={num}&TypeSearch=AI"),
+    "ID": ("Idaho Department of Correction — resident/client detail (IDOC number {num})",
+           "https://www.idoc.idaho.gov/content/prisons/resident-client-search/details/{num}"),
 }
+# which department a stated number belongs to ("DC number 123456" is Florida's; "IDOC #123456" Idaho's)
+DOC_NUMBER_STATE = {"FDC": "FL", "DC": "FL", "IDOC": "ID", "CDOC": "CO", "TDCJ": "TX", "CDCR": "CA", "WDOC": "WI"}
+# a DOC person page, not a search form or result list: an address with the person's number in it
+DOC_DETAIL_RE = re.compile(r"(?i)(?:detail|details|offender|inmate|resident)[^?#]*(?:[/=]\d{4,8}\b)|[?&](?:DCNumber|"
+                           r"doc_?num(?:ber)?|offender_?id|inmate_?id|id)=[A-Z]?\d{4,8}\b")
+DOC_FORM_RE = re.compile(r"(?i)(?:search|locator|lookup|results)(?:\.aspx|\.action|/?$|\?(?!.*\b(?:DCNumber|id)=))")
 STATE_COURTS = {
     "CO": ("Colorado Judicial Branch — court records (search by hand; no free statewide name search)",
            "https://www.coloradojudicial.gov/"),

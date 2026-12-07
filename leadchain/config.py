@@ -104,3 +104,8 @@ DEFAULT_BUDGET = int(_get("expand", "budget", "LEADCHAIN_BUDGET", 60))
 # username sweeps: at most this many handles, each with this many seconds across all checkers
 MAX_HANDLES = int(_get("expand", "max_handles", "LEADCHAIN_MAX_HANDLES", 3))
 HANDLE_SECONDS = float(_get("expand", "seconds_per_handle", "LEADCHAIN_HANDLE_SECONDS", 90))
+
+# U8 (usefulness bench): wall-clock limits per run, seconds. A run stops fetching new pages once it has used most of
+# its limit (the cut is recorded in the case, so a replay makes the same cut) and prints per-stage timings.
+CRIME_TIME_LIMIT = int(_get("time", "crime_s", "LEADCHAIN_CRIME_TIME_LIMIT", 900))
+PROSPECT_TIME_LIMIT = int(_get("time", "prospect_s", "LEADCHAIN_PROSPECT_TIME_LIMIT", 300))

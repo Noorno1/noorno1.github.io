@@ -244,6 +244,18 @@ def styles() -> dict:
 
 
 # ---------------------------------------------------------------- flowables
+
+def _sourced_dob(case) -> str:
+    """The subject's date of birth as identity-matched sources state it ('verified' only with two), or a dash."""
+    if case.profile != "crime":
+        return "—"
+    import crimerecord
+    rows = [r for r in crimerecord.case_fact_rows(case) if r["key"] == "dob"]
+    if not rows:
+        return "not stated by a matched source"
+    r = rows[0]
+    return f"{r['value']} ({'verified' if r['verified'] else 'one source, not verified'}: {r['leads'][0].source_url})"
+
 class PhotoBox(Flowable):
     """A photo fitted into a box, with a red band when it must not be published."""
 
@@ -482,7 +494,7 @@ class Dossier:
         country = intl.country(self.subj.get("country") or "") or {}
         fields = [("File no.", self.case.slug), ("Opened", short_date(self.m.get("created_at", ""))),
                   ("Compiled", short_date(self.generated)), ("Subject role", self.subj.get("role") or "unknown"),
-                  ("Location", self.subj.get("location") or "—"), ("Country", country.get("name") or "—")]
+                  ("Search area (input)", self.subj.get("location") or "—"), ("Country", country.get("name") or "—")]
         if self.case.profile == "sales-prospect":
             fields[3] = ("Company", self.m.get("business", {}).get("name") or "—")
         fy = y - 30
@@ -764,8 +776,12 @@ class Dossier:
         country = intl.country(s.get("country") or "") or {}
         pairs = [("Name", s["name"]), ("Aliases", ", ".join(s.get("aliases") or []) or "—"),
                  ("Usernames", ", ".join(s.get("usernames") or []) or "—"),
-                 ("Date of birth", s.get("dob") or "—"), ("Age range", s.get("age_range") or "—"),
-                 ("Location", s.get("location") or "—"), ("Country", country.get("name") or s.get("country") or "—"),
+                 # U5: what was typed is search input, never a finding; a found date of birth needs a source
+                 ("Date of birth (search input, not a finding)", s.get("dob") or "—"),
+                 ("Date of birth (stated by sources)", _sourced_dob(c)),
+                 ("Age range (search input)", s.get("age_range") or "—"),
+                 ("Location (search input, not a finding)", s.get("location") or "—"),
+                 ("Country", country.get("name") or s.get("country") or "—"),
                  ("Employer", s.get("employer") or "—"), ("Role in case", s.get("role") or "unknown"),
                  ("Profile", PROFILE_LABEL[c.profile]), ("Case opened", self.m.get("created_at", "—")),
                  ("File compiled", self.generated)]
