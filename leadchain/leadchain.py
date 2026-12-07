@@ -323,7 +323,7 @@ def cmd_lookup(a):
           + (f" · {pdf}" if pdf else ""))
     from crimerecord import verification_alarm
     alarm = verification_alarm(c)
-    if alarm:  # never pass quietly: 0 verified although matched material exists
+    if alarm:  # never pass quietly: 0 verified (exit 4; exit 3 is kept for a real redaction leak)
         bar = "!" * 78
         print(f"\n{bar}\n{alarm}\n{bar}", file=sys.stderr)
         sys.exit(4)

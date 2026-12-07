@@ -217,7 +217,19 @@ def court_docket(case, parent_id: str) -> list:
                                      f"'{case.subject['name']}' and the case year", [parent_id], source_url=url,
                                      found_by="records:links", confidence=0.2,
                                      notes="court docket step; links only"))
-    case.meta.setdefault("steps", {})["court_docket"] = {"state": st or "", "case_numbers": ids.get("case_numbers", [])}
+    if ids.get("case_numbers"):  # a case search by name and year finds the number; with it, read the docket by hand
+        for num in ids["case_numbers"][:2]:
+            year = (identity.case_key(num) or ("",))[0]
+            q = f"'{case.subject['name']}' {('20' + year) if year else ''}".strip()
+            label = f"Court docket for case {num}: search {q} or the case number at the state court portal"
+            if st and st in STATE_COURTS and not case.find(summary=case.clean(f"Check by hand: {label}")):
+                out.append(case.add_lead("document", f"Check by hand: {label}", [parent_id],
+                                         source_url=STATE_COURTS[st][1] + f"#case-{num}", found_by="records:links",
+                                         confidence=0.2, notes="court docket step; case number known; links only"))
+    prev = (case.meta.get("steps") or {}).get("court_docket") or {}
+    case.meta.setdefault("steps", {})["court_docket"] = {**prev, "state": st or "",
+                                                         "case_numbers": ids.get("case_numbers", []),
+                                                         "name_year_search": f"{case.subject['name']} + case year"}
     return out
 
 

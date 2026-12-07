@@ -3,3 +3,4 @@ sherlock-project>=0.16
 trafilatura>=2.0
 Pillow>=10
 reportlab>=4.0
+pypdf>=4

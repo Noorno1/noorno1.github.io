@@ -59,7 +59,9 @@ def fetch_with_archive(f: Fetcher, url: str, purpose: str = "") -> tuple[Respons
     for snap in wayback_closest(f, url):
         try:
             r = f.get(snap["url"], purpose=f"wayback copy of {url}")
-            if r.status < 400 and len(r.text) > 400:
+            if r.status < 400 and not _enough(r) and short is None:
+                short = r
+            if r.status < 400 and _enough(r):
                 r.meta["archived_from"] = url
                 r.meta["archived_at"] = snap["timestamp"]
                 return r, "wayback"
@@ -80,6 +82,8 @@ def fetch_with_archive(f: Fetcher, url: str, purpose: str = "") -> tuple[Respons
 
 def _enough(r) -> bool:
     """Enough page text to work with: the extractor's text or the main-article text (trafilatura)."""
+    if (r.meta or {}).get("file_type") == "pdf":  # a court filing can be one short page
+        return len(r.text.strip()) > 100
     return len(r.text) > 400 or len((r.raw or {}).get("main") or "") > 400
 
 

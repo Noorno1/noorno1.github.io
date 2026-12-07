@@ -429,6 +429,13 @@ class Fetcher:
         self._cool: dict[str, float] = {}        # host -> monotonic time until which it is skipped
         self.last_headers: dict = {}
         self.last_blocked_status = None
+        # retest 4, A6: Wayback CDX queries time out often and made a lookup take ~17 minutes: capped per run,
+        # never retried, and switched off for the run after two failures
+        self.cdx_cap = int(getattr(config, "WAYBACK_CDX_CAP", 12))   # news and other CDX searches
+        self.cdx_docket_cap = 6                                      # court-document folder listings (own pool)
+        self.cdx_used = 0
+        self.cdx_docket_used = 0
+        self.cdx_failed = 0
         ctx = ssl.create_default_context()
         self._opener = urllib.request.build_opener(
             urllib.request.ProxyHandler(), urllib.request.HTTPSHandler(context=ctx))
@@ -548,6 +555,22 @@ class Fetcher:
                                                    if unreachable else "disallowed by robots.txt ") + purpose)
             raise FetchRefused(f"robots.txt disallows {url}")
         host = urllib.parse.urlparse(url).hostname or ""
+        cdx = "web.archive.org/cdx/" in url
+        if cdx:
+            docket = "court docket" in purpose
+            used, cap = (self.cdx_docket_used, self.cdx_docket_cap) if docket else (self.cdx_used, self.cdx_cap)
+            if used >= cap or self.cdx_failed >= 2:
+                why = (f"Wayback CDX cap reached ({cap} queries per run)" if used >= cap
+                       else "Wayback CDX timed out twice; skipped for the rest of the run")
+                if "web.archive.org (CDX search)" not in self.unavailable:
+                    self.mark_unavailable("web.archive.org (CDX search)", "cap", purpose, note=why)
+                self.log("GET", url, "SKIP", 0, "", f"{why} {purpose}")
+                raise FetchRefused(why)
+            if docket:
+                self.cdx_docket_used += 1
+            else:
+                self.cdx_used += 1
+            retries = 0
         if self.cooling(host):
             self.log("GET", url, "SKIP", 0, "", f"host unavailable (cooling down after repeated refusals) {purpose}")
             raise FetchRefused(f"{host} is unavailable for now (rate-limited)")
@@ -555,10 +578,13 @@ class Fetcher:
         while True:
             self._wait(host)
             try:
-                status, ctype, body, final = self._raw_get(url, headers)
+                status, ctype, body, final = (self._raw_get(url, headers, timeout=20) if cdx
+                                              else self._raw_get(url, headers))
             except Exception as e:
                 self.log("GET", url, "ERR", 0, "", f"{type(e).__name__}: {e} {purpose}")
                 self.errors += 1
+                if cdx:
+                    self.cdx_failed += 1
                 if attempt < retries:
                     attempt += 1
                     self.sleep(3 * attempt)
@@ -594,10 +620,16 @@ class Fetcher:
                 raise
         if status >= 400:
             return resp
-        is_html = "html" in ctype or body[:200].lstrip().lower().startswith((b"<!doctype html", b"<html"))
-        decoded = body.decode(_charset(ctype), errors="replace")
+        is_pdf = "pdf" in ctype.lower() or body[:5] == b"%PDF-"
+        is_html = not is_pdf and ("html" in ctype or body[:200].lstrip().lower().startswith((b"<!doctype html", b"<html")))
+        decoded = body.decode(_charset(ctype), errors="replace") if not is_pdf else ""
         main = ""
-        if is_html:
+        if is_pdf:  # court filings, affidavits, press releases: text layer only (scanned pages give none)
+            resp.text = pdf_text(body)
+            resp.title = urllib.parse.unquote(urllib.parse.urlparse(final).path.rsplit("/", 1)[-1])
+            resp.meta = {"_extract": "pdf text layer" if resp.text.strip() else "pdf without a text layer",
+                         "file_type": "pdf"}
+        elif is_html:
             resp.text, resp.title, resp.links, resp.meta = html_to_text(decoded, final)
             resp.images = resp.meta.pop("_images", [])
             try:  # main article text (trafilatura, Apache-2.0) gives cleaner claims than the whole page
@@ -644,6 +676,30 @@ class Fetcher:
                       f"redacted before storage.\n---\n")
             safe_append(path, header + clean)
         return {"raw_file": f"raw/{name}", "sha256": sha, "fetched_at": fetched, "text": clean, "main": main_clean}
+
+
+def pdf_text(body: bytes, max_pages: int = 80) -> str:
+    """The text layer of a PDF: pypdf if installed, else the pdftotext tool if present, else ''. No OCR."""
+    try:
+        import io
+        import pypdf
+        reader = pypdf.PdfReader(io.BytesIO(body))
+        return "\n".join((pg.extract_text() or "") for pg in reader.pages[:max_pages])
+    except ImportError:
+        pass
+    except Exception:
+        return ""
+    import shutil
+    import subprocess
+    exe = shutil.which("pdftotext")
+    if not exe:
+        return ""
+    try:
+        out = subprocess.run([exe, "-l", str(max_pages), "-enc", "UTF-8", "-", "-"], input=body,
+                             capture_output=True, timeout=60)
+        return out.stdout.decode("utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 def _charset(ctype: str) -> str:

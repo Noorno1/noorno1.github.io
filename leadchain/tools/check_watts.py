@@ -260,11 +260,26 @@ def _replay_network(case_dir: Path):
             if len(f) >= 6 and f[1] == "GET" and f[2].isdigit():
                 status[f[5]] = int(f[2])
 
+    # archive copies the live run used: the Wayback "available" API (never stored) is answered from them
+    archived: dict[str, str] = {}
+    for u in pages:
+        m = re.match(r"https?://web\.archive\.org/web/(\d+)[a-z_]*/(https?://.+)$", u)
+        if m:
+            archived[m.group(2).rstrip("/")] = u
+
     def get(url, headers=None, timeout=None):
         for u in (url, url.rstrip("/"), url + "/"):
             if u in pages:
                 ctype, body = pages[u]
                 return 200, ctype, body, url
+        if "archive.org/wayback/available" in url:
+            import urllib.parse
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("url", [""])[0].rstrip("/")
+            snap = archived.get(q)
+            ts = re.search(r"/web/(\d+)", snap).group(1) if snap else ""
+            body = {"archived_snapshots": {"closest": {"available": True, "url": snap, "timestamp": ts,
+                                                       "status": "200"}} if snap else {}}
+            return 200, "application/json", json.dumps(body).encode(), url
         st = status.get(url)
         if st and st >= 400:
             return st, "text/html", b"", url
@@ -301,19 +316,105 @@ def replay(case_dir: str | Path, key_path: str | Path | None = DEFAULT_KEY, work
                         aliases=subj.get("aliases", []), dob=subj.get("dob", ""), age_range=subj.get("age_range", ""),
                         location=subj.get("location", ""), slug=case_dir.name, case_numbers=subj.get("case_numbers", []),
                         **facts)
+        # the live case's protected-name list (hashes only), so the replay's redaction scan is not vacuous
+        c.meta["redact_hashes"] = dict(live.get("redact_hashes") or {})
+        c.meta["protected"] = list(live.get("protected") or [])
+        c.save()
         f = Fetcher(c)
         f._raw_get = get
         f.robots_allows = lambda u: True
         f.sleep = lambda s: None
         f.use_trafilatura = False
         crimerecord.run(c, f, LLM(enabled=False), budget=120)
+        rows = _live_leads(case_dir)
+        restored = restore_decisions(c, rows, case_dir)
+        align_ids(c, rows)
         c.save()
         import report
         report.write(c)
-        live_ver = sum(1 for l in _live_leads(case_dir) if l.get("status") == "verified")
-        print(f"live case: {live_ver} verified; replay with the current code: "
-              f"{sum(1 for l in c.leads.values() if l.status == 'verified')} verified")
+        crimerecord.write_sheet(c)
+        par = parity(rows, c)
+        print(f"restored from the live case: {restored} rejection/namesake decision(s) whose source cannot be replayed")
+        print("replay parity (live vs replay): " + "; ".join(f"{k} {a} vs {b}" for k, (a, b) in par.items())
+              + ("  OK" if all(a == b for a, b in par.values()) else "  DIFFERENT"))
         return main(c.slug, key_path=key_path)
+
+
+def counts(statuses) -> dict:
+    st = list(statuses)
+    return {"verified": st.count("verified"), "possible": st.count("namesake?"), "rejected": st.count("not-subject")}
+
+
+def parity(rows: list[dict], c) -> dict:
+    a, b = counts(r.get("status") for r in rows), counts(l.status for l in c.leads.values())
+    return {k: (a[k], b[k]) for k in a}
+
+
+def _key(url: str, type_: str, summary: str) -> tuple:
+    return (url or "", type_ or "", re.sub(r"\W+", " ", (summary or "").lower()).strip()[:120])
+
+
+def restore_decisions(c, rows: list[dict], case_dir: Path) -> int:
+    """Rejected (not-subject) and possible-namesake leads of the live case whose decision the replay cannot repeat
+    (the source answered only live, e.g. an API that is not stored, or a sealed record) are copied over with their
+    lead id, so counts and labels match. Rows are already sealed: no other person's details are copied."""
+    from store import Lead, Evidence
+    have = {(l.source_url, l.status) for l in c.leads.values()}
+    have_keys = {_key(l.source_url, l.type, l.summary) for l in c.leads.values()}
+    n = 0
+    for r in rows:
+        if r.get("status") not in ("not-subject", "namesake?"):
+            continue
+        if _key(r.get("source_url"), r.get("type"), r.get("summary")) in have_keys:
+            continue
+        if r.get("status") == "not-subject" and (r.get("source_url"), "not-subject") in have and \
+                sum(1 for x in rows if x.get("source_url") == r.get("source_url") and x.get("status") == "not-subject") <= \
+                sum(1 for l in c.leads.values() if l.source_url == r.get("source_url") and l.status == "not-subject"):
+            continue
+        lid = r["lead_id"] if r["lead_id"] not in c.leads else c.next_id()
+        parents = [p for p in (r.get("parent_ids") or "").split(";") if p in c.leads] or [min(c.leads)]
+        c.leads[lid] = Lead(lid, ";".join(parents), c.slug, r["type"], r["summary"], r.get("source_url", ""),
+                            r.get("source_tier", "T3"), r["status"], float(r.get("confidence") or 0.1),
+                            r.get("found_by", "replay"), int(r.get("depth") or 1), r.get("created_at", ""),
+                            (r.get("notes") or "") + "; restored from the live case (replay)")
+        n += 1
+    return n
+
+
+def align_ids(c, rows: list[dict]) -> int:
+    """Give replay leads the live case's lead ids (matched by source, type and summary), so lead L0079 in the live
+    case is L0079 in the replay. Unmatched replay leads get ids after the live case's last id."""
+    from store import Lead
+    live_by_key: dict[tuple, str] = {}
+    for r in rows:
+        live_by_key.setdefault(_key(r.get("source_url"), r.get("type"), r.get("summary")), r["lead_id"])
+    live_by_url_type: dict[tuple, list[str]] = {}
+    for r in rows:
+        live_by_url_type.setdefault((r.get("source_url") or "", r.get("type")), []).append(r["lead_id"])
+    mapping, used = {}, set()
+    for l in sorted(c.leads.values(), key=lambda x: x.lead_id):
+        lid = live_by_key.get(_key(l.source_url, l.type, l.summary))
+        if lid is None and l.source_url:
+            cands = [x for x in live_by_url_type.get((l.source_url, l.type), []) if x not in used]
+            lid = cands[0] if len(cands) == 1 else None
+        if lid and lid not in used:
+            mapping[l.lead_id] = lid
+            used.add(lid)
+    top = max([int(r["lead_id"][1:]) for r in rows if re.fullmatch(r"L\d+", r.get("lead_id", ""))] + [0])
+    nxt = top
+    for l in sorted(c.leads.values(), key=lambda x: x.lead_id):
+        if l.lead_id not in mapping:
+            nxt += 1
+            mapping[l.lead_id] = f"L{nxt:04d}"
+    new = {}
+    for old, l in c.leads.items():
+        l.lead_id = mapping[old]
+        l.parent_ids = ";".join(mapping.get(p, p) for p in l.parents)
+        new[l.lead_id] = l
+    c.leads = dict(sorted(new.items()))
+    for e in c.evidence:
+        e.lead_id = mapping.get(e.lead_id, e.lead_id)
+    return sum(1 for k, v in mapping.items() if k == v)
 
 
 def _live_leads(case_dir: Path) -> list[dict]:

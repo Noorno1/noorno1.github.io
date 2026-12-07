@@ -337,6 +337,58 @@ def search_record_pages(case, f: Fetcher, name: str) -> list[dict]:
     return hits
 
 
+def _judge_page(case, f, ids, url: str, tier: str, st: dict, context: str = "") -> dict:
+    """After ingest_url: identity verdict of the fetched page, its record events and learned case facts. context is
+    text from the source's own address (e.g. the case number in a court's file path) that counts as page text.
+    Returns the (possibly updated) subject identifiers."""
+    doc = st["doc"]
+    if doc is None or st["how"] in ("unreachable", "blocked", "gone", "already"):
+        return ids
+    raw_path = next((case.dir / e.raw_file for e in case.evidence_for(doc.lead_id) if e.raw_file), None)
+    text = raw_path.read_text(encoding="utf-8", errors="replace").split("\n---\n", 1)[-1] if raw_path and raw_path.exists() else ""
+    status, why = identity_match(ids, (context + "\n" + text) if context else text, url=url)
+    if status == "mismatch" and why[-1] == "full name not found":
+        status = "unconfirmed"  # the page answered (HTTP 200): never dead; re-assessed once case facts are known
+    if store.TITLE_ONLY in identity.reason_of(doc.notes):  # judged on its title before: the page decides now
+        doc.notes = case.strip_identity(doc.notes)
+        if doc.status in ("namesake?", "not-subject"):
+            doc.status = "open"
+    if not identity.parse_note(doc.notes):
+        doc.notes += "; " + identity.note(status, why)
+    if status == "unconfirmed":
+        doc.notes += " | subject not named in full on the page (kept open)"
+        return ids
+    if status == "mismatch":  # kept and labelled, with the reason
+        doc.status = "not-subject"
+        doc.notes += f" | {NAMESAKE_LABEL}: {why[-1]}"
+        return ids
+    _page_events(case, f, ids, url, doc, tier, text, raw_path, status)
+    if status == "matched" and learn_facts(case, doc, text, raw_path):
+        ids = subject_identifiers(case)
+    return ids
+
+
+def docket_documents(case, f, llm, parent_id: str, limit: int = 8) -> dict:
+    """A4 (retest 4): read the court's own public documents for the case number (Colorado Judicial Branch case
+    folder, listed from the Internet Archive index). Each document is a T1 source; its text (PDF text layer) gives
+    record events and case facts. The court's file path carries the case number and court."""
+    import courtdocs
+    docs, notes = courtdocs.list_colorado_documents(case, f)
+    out = {"listed": len(docs), "read": 0, "notes": notes, "documents": [d["url"] for d in docs[:limit]]}
+    ids = subject_identifiers(case)
+    for d in docs[:limit]:
+        st = ingest_url(case, f, llm, d["url"], parent_id, "record:docket", max_claims=10,
+                        title_hint=f"{d['court']}, case {d['case_number']}: {d['title']}")
+        if st["doc"] is not None and st["how"] not in ("unreachable", "blocked", "gone"):
+            out["read"] += 1
+            st["doc"].notes += f"; court document ({d['kind']}); case={d['case_number']}"
+        ids = _judge_page(case, f, ids, d["url"], tier_of(d["url"]), st,
+                          context=f"Court file path: case {d['case_number']}, {d['court']}.")
+    case.meta.setdefault("steps", {}).setdefault("court_docket", {})["documents"] = {
+        k: out[k] for k in ("listed", "read", "notes")}
+    return out
+
+
 # ---------------------------------------------------------------- main
 def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -> dict:
     import records
@@ -402,30 +454,7 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
             continue
         st = ingest_url(case, f, llm, url, rec.lead_id, f"record:{h['via']}", max_claims=8, title_hint=h["title"],
                         into=h.get("lead"), lead_type=h["lead"].type if h.get("lead") else "document")
-        doc = st["doc"]
-        if doc is None or st["how"] in ("unreachable", "blocked", "gone", "already"):
-            continue
-        raw_path = next((case.dir / e.raw_file for e in case.evidence_for(doc.lead_id) if e.raw_file), None)
-        text = raw_path.read_text(encoding="utf-8", errors="replace").split("\n---\n", 1)[-1] if raw_path and raw_path.exists() else ""
-        status, why = identity_match(ids, text, url=url)
-        if status == "mismatch" and why[-1] == "full name not found":
-            status = "unconfirmed"  # the page answered (HTTP 200): never dead; re-assessed once case facts are known
-        if store.TITLE_ONLY in identity.reason_of(doc.notes):  # judged on its title before: the page decides now
-            doc.notes = case.strip_identity(doc.notes)
-            if doc.status in ("namesake?", "not-subject"):
-                doc.status = "open"
-        if not identity.parse_note(doc.notes):
-            doc.notes += "; " + identity.note(status, why)
-        if status == "unconfirmed":
-            doc.notes += " | subject not named in full on the page (kept open)"
-            continue
-        if status == "mismatch":  # kept and labelled, with the reason
-            doc.status = "not-subject"
-            doc.notes += f" | {NAMESAKE_LABEL}: {why[-1]}"
-            continue
-        _page_events(case, f, ids, url, doc, tier, text, raw_path, status)
-        if status == "matched" and learn_facts(case, doc, text, raw_path):
-            ids = subject_identifiers(case)
+        ids = _judge_page(case, f, ids, url, tier, st)
     # federal register AFTER the case facts are known: custody, facility and sentence can contradict a namesake
     # pages saved before the case facts were known are checked again with them (Wikipedia seeds court, judge,
     # case number, facility, custody state and sentence); a page that becomes a match gives its events and facts
@@ -435,8 +464,9 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
     steps = case.meta.get("steps") or {}
     stats["custody"] = {"states_searched": steps.get("doc_lookup", []), "links_added": len(links)}
     links = discover.court_docket(case, rec.lead_id)
+    docs = docket_documents(case, f, llm, rec.lead_id)
     steps = case.meta.get("steps") or {}
-    stats["docket"] = {**(steps.get("court_docket") or {}), "links_added": len(links)}
+    stats["docket"] = {**(steps.get("court_docket") or {}), "links_added": len(links), "documents_read": docs["read"]}
     stats["reassessed"] += refresh_identity(case, f)
     from ingest import corroborate_all
     stats["corroborated"] = corroborate_all(case)
@@ -451,14 +481,16 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
 
 
 def verification_alarm(case) -> str:
-    """'' unless the run verified nothing although identity-matched material exists: then a loud warning (the
-    0-verified live regression must never pass quietly)."""
+    """'' unless the run verified nothing: then a loud warning (the 0-verified live regression must never pass
+    quietly). The lookup exits 4 on it."""
     if any(l.status == "verified" for l in case.leads.values()):
         return ""
     matched = [l for l in case.leads.values() if l.type in ("claim", "document", "mention")
                and l.status not in ("dead", "not-subject") and identity.parse_note(l.notes) == "matched"]
     if not matched:
-        return ""
+        return ("WARNING: 0 leads verified and no identity-matched source was found. Check the sources marked "
+                "unavailable at the top of the record sheet, add identifiers (--dob, --location, --case-number) and "
+                "run again.")
     return (f"WARNING: 0 leads verified, but {len(matched)} identity-matched lead(s) exist (e.g. "
             f"{', '.join(l.lead_id for l in matched[:5])}). Something stopped verification: check that pages gave "
             f"text (raw/*.txt, 'extractor returned no text' notes) and run tools/check_watts.py --replay.")
@@ -746,7 +778,11 @@ def write_sheet(case, llm=None):
     ids, merged, unconf, status = dg["ids"], dg["merged"], dg["unconfirmed"], dg["status"]
     have_ids = [k for k, v in (("date of birth / age", ids["born"] or ids["birth_year"] or ids["age_range"]),
                                ("location", ids["loc"]), ("case number", ids.get("case_numbers"))) if v]
-    L = [f"# Criminal-record sheet: {name}", "",
+    import discover
+    gone = discover.unavailable_note(case)
+    blocked = (["**Sources blocked or unavailable during this search** (results from them are missing; run again "
+                "later):", ""] + [f"- {g}" for g in gone] + [""]) if gone else []
+    L = [f"# Criminal-record sheet: {name}", "", *blocked,
          f"Generated {now_iso()} by LeadChain. Aliases: {', '.join(case.subject.get('aliases', [])) or 'none'}. "
          f"Identifiers used to rule out namesakes: {', '.join(have_ids) or 'none (add --dob or --age-range and --location)'}.", "",
          f"**Status:** {status}", "",
@@ -755,11 +791,10 @@ def write_sheet(case, llm=None):
          "(exact date of birth, exact age at the source's date, the case's city / county / court, case number or judge, "
          "custody facility, known sentence). Record facts come from court, government and established news "
          "sources only. Juvenile records are excluded.", ""]
-    import discover
-    gone = discover.unavailable_note(case)
-    if gone:
-        L += ["**Sources unavailable during this search** (results missing; run again later):", ""] + \
-             [f"- {g}" for g in gone] + [""]
+    review = case.meta.get("redact_review") or []
+    if review:
+        L += [f"_Redaction review: {len(review)} sentence(s) use the subject's surname where it may mean a protected "
+              f"person; the surname was kept. See case.json → redact_review._", ""]
     L += ["## Record events", ""]
     if merged:
         L += ["| When | Event | What | Where | Sources |", "|---|---|---|---|---|"]

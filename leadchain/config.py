@@ -23,10 +23,43 @@ def _load_toml() -> dict:
 _T = _load_toml()
 
 
+def _load_dotenv() -> dict:
+    """Secrets live only in .env (chmod 600) next to this file, or the file named by LEADCHAIN_ENV_FILE: KEY=VALUE
+    lines. Values are read by name and never printed or logged. A .env readable by others gives a warning."""
+    p = Path(os.environ.get("LEADCHAIN_ENV_FILE", ROOT / ".env")).expanduser()
+    out: dict[str, str] = {}
+    if not p.is_file():
+        return out
+    try:
+        if p.stat().st_mode & 0o077:
+            import sys
+            print(f"warning: {p} is readable by other users; run: chmod 600 {p}", file=sys.stderr)
+        for line in p.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip().removeprefix("export ").strip()
+            out[k] = v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
+_ENV = _load_dotenv()
+
+
 def _get(section: str, key: str, env: str, default):
     if env in os.environ:
         return os.environ[env]
+    if env in _ENV:
+        return _ENV[env]
     return _T.get(section, {}).get(key, default)
+
+
+def secret(name: str) -> str:
+    """A secret by name (environment, then .env). Never print or store the value."""
+    return os.environ.get(name) or _ENV.get(name, "")
 
 
 CASES_DIR = Path(os.path.expanduser(_get("paths", "cases_dir", "LEADCHAIN_CASES", str(ROOT / "cases"))))
@@ -58,11 +91,13 @@ USER_AGENT = _get("net", "user_agent", "LEADCHAIN_UA",
                   "LeadChain/1.0 (public-records research tool; respects robots.txt)")
 DEFAULT_MIN_INTERVAL = float(_get("net", "min_interval_s", "LEADCHAIN_MIN_INTERVAL", 2.0))
 HTTP_TIMEOUT = float(_get("net", "timeout_s", "LEADCHAIN_HTTP_TIMEOUT", 25))
+WAYBACK_CDX_CAP = int(_get("net", "wayback_cdx_cap", "LEADCHAIN_WAYBACK_CDX_CAP", 12))
 
 # Optional API tokens (public APIs that offer free keys)
 COURTLISTENER_TOKEN = _get("keys", "courtlistener", "COURTLISTENER_TOKEN", "")
 OPENCORPORATES_TOKEN = _get("keys", "opencorporates", "OPENCORPORATES_TOKEN", "")
 COMPANIES_HOUSE_KEY = _get("keys", "companies_house", "COMPANIES_HOUSE_KEY", "")
+YOUTUBE_API_KEY = _get("keys", "youtube", "YOUTUBE_API_KEY", "")
 
 DEFAULT_DEPTH_CAP = int(_get("expand", "depth_cap", "LEADCHAIN_DEPTH", 4))
 DEFAULT_BUDGET = int(_get("expand", "budget", "LEADCHAIN_BUDGET", 60))

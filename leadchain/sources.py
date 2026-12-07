@@ -135,14 +135,19 @@ def wayback_news(f: Fetcher, slugs: list[str], domains: list[str], per_domain: i
         return []
     # case-outcome articles first (a busy story has hundreds of URLs: the sentencing piece can be past the limit)
     passes = [f"original:.*({rx}).*(sentenc|plead|pleads|guilty|convict|verdict).*", f"original:.*({rx}).*"]
-    jobs = [(dom, flt) for dom in domains for flt in passes]
+    jobs = [(dom, flt) for flt in passes for dom in domains]  # outcome pass over every site first (CDX is capped)
     for dom, flt in jobs:
         if f.cooling("web.archive.org"):
             break
-        r = f.get("https://web.archive.org/cdx/search/cdx",
-                  params={"url": dom, "matchType": "domain", "output": "json", "fl": "timestamp,original,statuscode",
-                          "filter": [flt, "statuscode:200"], "collapse": "urlkey",
-                          "limit": str(per_domain)}, store=False, purpose=f"wayback cdx news {dom}")
+        try:
+            r = f.get("https://web.archive.org/cdx/search/cdx",
+                      params={"url": dom, "matchType": "domain", "output": "json", "fl": "timestamp,original,statuscode",
+                              "filter": [flt, "statuscode:200"], "collapse": "urlkey",
+                              "limit": str(per_domain)}, store=False, purpose=f"wayback cdx news {dom}")
+        except FetchRefused:  # CDX cap reached or timed out: keep what was found so far
+            break
+        except OSError:
+            continue
         if r.status >= 400 or not r.body.strip().startswith(b"["):
             continue
         rows = r.json()

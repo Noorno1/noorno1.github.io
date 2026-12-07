@@ -12,6 +12,9 @@ personal contact details and protected names removed), so nothing private is com
 
 Then run: .venv/bin/python -m unittest tests.test_retest3_extractor  (every saved page must give > 3000 chars
 containing the subject's surname).
+
+An existing fixture is never overwritten unless --force is given (the old file is then kept as *.bak-YYYYMMDD-HHMM).
+--out DIR writes somewhere else than tests/fixtures/live/. Every file written is printed.
 """
 from __future__ import annotations
 
@@ -27,6 +30,20 @@ sys.path.insert(0, str(ROOT))
 from tiers import registered_domain  # noqa: E402
 
 OUT = ROOT / "tests" / "fixtures" / "live"
+# a site that moved: pages saved under the new domain count for the old one
+ALIASES = {"thedenverchannel.com": ["denver7.com"], "denver7.com": ["thedenverchannel.com"]}
+
+
+def original_url(url: str) -> str:
+    """A Wayback copy's original address (https://web.archive.org/web/2018.../https://site/x -> https://site/x)."""
+    import re
+    m = re.match(r"https?://web\.archive\.org/web/\d+[a-z_]*/(https?://.+)$", url)
+    return m.group(1) if m else url
+
+
+def _domains(d: str) -> set[str]:
+    base = registered_domain("https://" + d)
+    return {base} | {registered_domain("https://" + a) for a in ALIASES.get(base, [])}
 
 
 def raw_index(case_dir: Path) -> list[dict]:
@@ -44,26 +61,59 @@ def raw_index(case_dir: Path) -> list[dict]:
     return out
 
 
-def from_case(case_dir: Path, domains: list[str]) -> list[Path]:
+SURNAME = ""  # set by main(): the case subject's surname
+
+
+def _broken(path: Path) -> bool:
+    """An existing fixture written by an older version that redacted the subject's own name (retest 4, A1)."""
+    if not SURNAME or not path.exists():
+        return False
+    from net import html_to_text
+    try:
+        text = html_to_text(gzip.decompress(path.read_bytes()).decode("utf-8", errors="replace"))[0]
+    except (OSError, EOFError):
+        return True
+    return SURNAME not in text
+
+
+def _write(src: Path, dest: Path, force: bool) -> bool:
+    if dest.exists() and not force:
+        if _broken(dest) and not _broken(src):
+            print(f"  {dest} exists but no longer contains the subject's name '{SURNAME}' (saved by an older "
+                  f"version that redacted it): replacing it, old file kept as a backup")
+        else:
+            print(f"  {dest} exists: not overwritten (use --force to replace it; the old file is kept as a backup)")
+            return False
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        bak = dest.with_name(dest.name + ".bak-" + __import__("time").strftime("%Y%m%d-%H%M"))
+        shutil.copy2(dest, bak)
+        print(f"  backed up {dest} -> {bak}")
+    shutil.copy2(src, dest)
+    return True
+
+
+def from_case(case_dir: Path, domains: list[str], force: bool = False) -> list[Path]:
     saved = []
     idx = raw_index(case_dir)
     for d in domains:
-        pages = [x for x in idx if x["html"] and registered_domain(x["url"]) == registered_domain("https://" + d)]
+        want = _domains(d)
+        pages = [x for x in idx if x["html"] and registered_domain(original_url(x["url"])) in want]
         if not pages:
-            print(f"  {d}: no stored HTML copy in {case_dir}/raw/html (fetch the case again with this version)")
+            text_only = [x for x in idx if registered_domain(original_url(x["url"])) in want]
+            print(f"  {d}: no stored HTML copy in {case_dir}/raw/html"
+                  + (f" ({len(text_only)} page(s) stored as text only: fetched before this version)" if text_only
+                     else " (the page was never fetched in this case)") + "; run the lookup again with this version")
             continue
         best = max(pages, key=lambda x: x["html"].stat().st_size)
-        OUT.mkdir(parents=True, exist_ok=True)
         dest = OUT / f"{d}.html.gz"
-        if dest.exists():
-            shutil.copy2(dest, dest.with_name(dest.name + ".bak-" + __import__("time").strftime("%Y%m%d-%H%M")))
-        shutil.copy2(best["html"], dest)
-        print(f"  {d}: {best['url']} -> {dest} ({dest.stat().st_size // 1024} KB compressed)")
-        saved.append(dest)
+        if _write(best["html"], dest, force):
+            print(f"  wrote {dest} from {best['url']} ({dest.stat().st_size // 1024} KB compressed)")
+            saved.append(dest)
     return saved
 
 
-def from_urls(slug: str, urls: list[str]) -> list[Path]:
+def from_urls(slug: str, urls: list[str], force: bool = False) -> list[Path]:
     from net import Fetcher
     from store import Case
     c = Case(slug)
@@ -74,11 +124,10 @@ def from_urls(slug: str, urls: list[str]) -> list[Path]:
         if r.status >= 400 or not r.raw.get("html_file"):
             print(f"  {u}: HTTP {r.status}, not saved")
             continue
-        OUT.mkdir(parents=True, exist_ok=True)
         dest = OUT / f"{registered_domain(u)}.html.gz"
-        shutil.copy2(c.dir / r.raw["html_file"], dest)
-        print(f"  {u} -> {dest}; extractor gave {len(r.text)} chars")
-        saved.append(dest)
+        if _write(c.dir / r.raw["html_file"], dest, force):
+            print(f"  wrote {dest} from {u}; extractor gave {len(r.text)} chars")
+            saved.append(dest)
     return saved
 
 
@@ -88,14 +137,28 @@ def main(argv=None) -> int:
     ap.add_argument("--domains", nargs="*", default=["nzherald.co.nz", "cbsnews.com", "thedenverchannel.com",
                                                      "people.com", "news24.com"])
     ap.add_argument("--url", nargs="*", default=[])
+    ap.add_argument("--force", action="store_true", help="replace existing fixtures (old files are backed up)")
+    ap.add_argument("--out", default="", help="write fixtures to this folder instead of tests/fixtures/live/")
     a = ap.parse_args(argv)
+    import json
+    global OUT
+    if a.out:
+        OUT = Path(a.out).expanduser().resolve()
     import config
     case_dir = config.CASES_DIR / a.case
-    saved = from_urls(a.case, a.url) if a.url else from_case(case_dir, a.domains)
+    if not (case_dir / "case.json").exists():
+        print(f"no case at {case_dir}: run the ./lc lookup command first")
+        return 2
+    global SURNAME
+    SURNAME = json.loads((case_dir / "case.json").read_text())["subject"]["name"].split()[-1]
+    print(f"writing fixtures to {OUT}")
+    saved = from_urls(a.case, a.url, a.force) if a.url else from_case(case_dir, a.domains, a.force)
     from net import html_to_text
+    surname = SURNAME
     for p in saved:
         text = html_to_text(gzip.decompress(p.read_bytes()).decode("utf-8", errors="replace"))[0]
-        print(f"  check {p.name}: {len(text)} chars")
+        print(f"  check {p.name}: {len(text)} chars; subject's surname '{surname}' found {text.count(surname)} times")
+    print(f"{len(saved)} file(s) written" + (": " + ", ".join(str(p) for p in saved) if saved else ""))
     return 0 if saved else 1
 
 
