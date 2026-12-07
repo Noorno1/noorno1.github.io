@@ -34,17 +34,22 @@ def fetch_with_archive(f: Fetcher, url: str, purpose: str = "") -> tuple[Respons
     A refused or near-empty live page is retried once with a browser-like User-Agent (robots.txt is still
     obeyed), then the Wayback Machine copy is tried."""
     live = None
+    short = None  # an HTTP 200 page whose text came out short: never "blocked", never "dead"
     try:
         r = f.get(url, purpose=purpose)
         live = r.status
-        if r.status < 400 and len(r.text) > 400:
+        if r.status < 400 and _enough(r):
             return r, "live"
+        if r.status < 400:
+            short = r
         if r.status in BLOCKED_STATUS or r.status < 400:  # refused, or a stub (paywall / consent wall)
             try:
                 r2 = f.get(url, purpose=f"{purpose} (retry with a browser-like user agent)", headers=BROWSER_HEADERS,
                            retries=0)
-                if r2.status < 400 and len(r2.text) > 400:
+                if r2.status < 400 and _enough(r2):
                     return r2, "live"
+                if r2.status < 400 and (short is None or len(r2.text) > len(short.text)):
+                    short = r2
             except (FetchRefused, OSError):
                 pass
     except GuardrailError:
@@ -60,12 +65,22 @@ def fetch_with_archive(f: Fetcher, url: str, purpose: str = "") -> tuple[Respons
                 return r, "wayback"
         except (FetchRefused, OSError):
             pass
+    if short is not None:  # HTTP 200, no better copy: keep it, say the extractor returned (almost) no text
+        short.meta["extract_note"] = (f"extractor returned no text (HTTP 200, {len(short.text)} chars; "
+                                      f"{short.meta.get('_extract', 'filtered')})")
+        f.log("NOTE", url, 200, 0, "", short.meta["extract_note"])
+        return short, "live-short"
     if live in GONE_STATUS:
         return None, "gone"
-    if live is not None and (live in BLOCKED_STATUS or live < 400):
+    if live is not None and live in BLOCKED_STATUS:
         f.last_blocked_status = live
         return None, "blocked"
     return None, "unreachable"
+
+
+def _enough(r) -> bool:
+    """Enough page text to work with: the extractor's text or the main-article text (trafilatura)."""
+    return len(r.text) > 400 or len((r.raw or {}).get("main") or "") > 400
 
 
 def subject_names(case) -> list[str]:
@@ -115,6 +130,8 @@ def ingest_url(case, f: Fetcher, llm, url: str, parent_id: str, found_by: str,
     if rel and llm.enabled:
         summary = f"{title[:120]} — {llm.summarise(r.text[:5000], 30)}"
     note = f"fetched via {how}; relevance={score} ({reason})"
+    if r.meta.get("extract_note"):
+        note += f"; {r.meta['extract_note']}"
     if into is not None:
         doc = into
         doc.notes = (doc.notes + " | " if doc.notes else "") + note + f"; title: {case.clean(title[:150])}"
@@ -133,9 +150,8 @@ def ingest_url(case, f: Fetcher, llm, url: str, parent_id: str, found_by: str,
         ident, why = identity.page_verdict(identity.subject_identifiers(case), r.raw.get("main") or r.raw.get("text", ""), url)
         if not identity.parse_note(doc.notes):
             doc.notes += "; " + identity.note(ident, why)
-    if not rel:
-        doc.status = "dead"
-        doc.notes += " | not about the subject"
+    if not rel:  # a page that answered (HTTP 200) is never "dead": only 404/410 are
+        doc.notes += " | judged not about the subject (kept open)"
         return stats
     for sent, sc in claims_from_text(r.raw.get("main") or r.raw.get("text", r.text), names, limit=max_claims * 2):
         if stats["claims"] >= max_claims:

@@ -80,37 +80,122 @@ class Response:
         return json.loads(self.body.decode("utf-8", errors="replace"))
 
 
-# navigation, "read more", related-story and teaser blocks: never part of the article (their headlines are not facts)
+# navigation, "read more", related-story and teaser blocks: never part of the article (their headlines are not facts).
+# The page is parsed into a tree first (tags are closed the way a browser closes them, stray end tags are ignored),
+# then a block is dropped only when it is a navigation-like LEAF block: never one that holds the article
+# (<article>, <main>, [itemprop=articleBody]) or more than ~600 characters of paragraph text.
 NAV_TAGS = {"nav", "aside", "footer", "form", "button", "select"}
-NAV_ATTR = re.compile(r"(?i)(?:^|[\s_-])(?:related|read-?more|recommend\w*|teaser\w*|sidebar|trending|more-?(?:stories|news|from|on)|"
-                      r"promo\w*|newsletter|outbrain|taboola|most-?(?:read|popular|viewed)|also-?(?:like|read)|you-?may|"
-                      r"breadcrumbs?|share|social|nav\w*|menu|footer|header-?nav|top-?stories|latest-?(?:news|stories)|"
-                      r"widget|carousel|rail|ad-?slot|advert\w*|subscribe|paywall|comments?)(?:$|[\s_-])")
-VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+ALWAYS_NAV = {"nav", "aside", "footer"}          # dropped unless they hold the article itself
+NAV_KW = {"related", "readmore", "recommended", "recommendation", "recommendations", "recirc", "teaser", "teasers",
+          "sidebar", "trending", "promo", "promos", "promotion", "newsletter", "newsletters", "outbrain", "taboola",
+          "popular", "mostread", "share", "sharing", "sharebar", "social", "socials", "nav", "navbar", "navigation",
+          "menu", "breadcrumb", "breadcrumbs", "footer", "widget", "widgets", "carousel", "rail", "ad", "ads", "adslot",
+          "advert", "advertisement", "sponsored", "subscribe", "subscription", "paywall", "comment", "comments",
+          "latest", "topstories", "morestories", "morenews", "morefrom", "moreon", "alsoread", "alsolike", "seealso",
+          "youmaylike", "youmayalsolike", "mostpopular", "mostviewed"}
+NAV_GENERIC = {"list", "links", "link", "bar", "box", "block", "container", "wrapper", "wrap", "module", "section",
+               "items", "item", "buttons", "button", "icons", "icon", "tools", "tool", "area", "panel", "content",
+               "stories", "story", "news", "articles", "article", "inner", "outer", "holder", "region", "unit", "slot",
+               "root", "header", "title", "heading", "label", "cta", "banner", "strip", "grid", "feed", "zone",
+               "desktop", "mobile", "sticky", "primary", "secondary", "main", "top", "bottom", "count", "counter",
+               "site", "page", "global", "sub", "utility", "signup", "sign", "up", "form", "modal", "overlay", "popup",
+               "toolbar", "actions", "action", "controls", "group", "inline", "embed", "list"}
+NAV_CONNECT = {"read", "more", "most", "also", "you", "may", "like", "from", "on", "the", "of", "to", "see", "all",
+               "and", "with", "by", "in", "our"}
+NAV_PREFIX = {"c", "l", "o", "u", "m", "g", "b", "js", "mntl", "is", "has"}
+_WORDS = sorted(NAV_KW | NAV_GENERIC | NAV_CONNECT, key=len, reverse=True)
+_GLUED = re.compile("(?:" + "|".join(map(re.escape, _WORDS)) + ")+")
+_GLUED_KW = re.compile("|".join(map(re.escape, sorted(NAV_KW, key=len, reverse=True))))
+NAV_ROLES = {"navigation", "complementary", "contentinfo"}
+PROTECT_P_CHARS = 600
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr",
+        "param", "keygen", "command"}
+# a new block closes an open <p>, as in a browser
+P_CLOSERS = {"p", "div", "ul", "ol", "dl", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "table",
+             "blockquote", "pre", "header", "footer", "nav", "aside", "main", "figure", "form", "hr", "address",
+             "details", "fieldset", "figcaption", "menu"}
+HEAD_OK = {"meta", "link", "title", "script", "style", "base", "noscript", "template"}
+
+
+def nav_token(tok: str) -> bool:
+    """A whole class token or id that names a navigation-like block ('share-bar', 'related-stories',
+    'c-social-share', 'readmore'), never one that only contains such a word ('article-body', 'has-sharing-tools-x')."""
+    t = (tok or "").lower().strip()
+    if not t or len(t) > 40:
+        return False
+    parts = [p for p in re.split(r"[-_]+", t) if p]
+    if parts and parts[0] in NAV_PREFIX and len(parts) > 1:
+        parts = parts[1:]
+    if "".join(parts) in NAV_KW:  # read-more, most-read, you-may-like
+        return True
+    kw = False
+    for p in parts:
+        if p in NAV_KW:
+            kw = True
+        elif p in NAV_GENERIC or p in NAV_CONNECT:
+            continue
+        elif _GLUED.fullmatch(p):
+            kw = kw or bool(_GLUED_KW.search(p))
+        else:
+            return False
+    return kw
+
+
+class _Node:
+    __slots__ = ("tag", "attrs", "kids", "plen", "tlen", "main")
+
+    def __init__(self, tag, attrs):
+        self.tag, self.attrs, self.kids = tag, attrs, []
+        self.plen = self.tlen = 0
+        self.main = False
 
 
 class _Extractor(HTMLParser):
-    SKIP = {"script", "style", "noscript", "svg", "head", "template", "iframe"}
-    BLOCK = {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section",
-             "article", "header", "footer", "blockquote", "pre", "td", "dd", "dt"}
+    SKIP = {"script", "style", "noscript", "svg", "head", "template", "iframe", "math", "xmp", "noembed", "noframes",
+            "textarea"}
+    BLOCK = {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section", "ul", "ol", "table",
+             "article", "header", "footer", "blockquote", "pre", "td", "th", "dd", "dt", "figcaption", "main"}
+    # Recent Python releases parse iframe/xmp/noembed/noframes (and textarea) as raw text up to their end tag, so one
+    # unterminated <iframe> swallowed the rest of the page. Their content is never article text: parse them as
+    # ordinary (skipped) elements. Only script and style stay raw text; <title> is ended by the first body tag.
+    CDATA_CONTENT_ELEMENTS = ("script", "style")
+    RCDATA_CONTENT_ELEMENTS = ("title",)
 
     def __init__(self, base):
         super().__init__(convert_charrefs=True)
-        self.base, self.parts, self.links, self.meta, self.images = base, [], [], {}, []
-        self._skip, self._title, self.title, self._a = 0, False, "", None
-        self._nav: list[list] = []  # [tag, depth] of an open navigation / related block
+        self.base, self.links, self.meta, self.images = base, [], {}, []
+        self._title, self.title, self._a = False, "", None
+        self.root = _Node("#root", {})
+        self._stack = [self.root]
+        self._skip = 0
+        self._ld: list[str] | None = None
+        self.ldjson: list[str] = []
+
+    # ------------------------------------------------------------------ tree building with browser-like recovery
+    def _push(self, tag, a):
+        n = _Node(tag, a)
+        self._stack[-1].kids.append(n)
+        self._stack.append(n)
+        if tag in self.SKIP:
+            self._skip += 1
+
+    def _pop_to(self, i):
+        while len(self._stack) > i:
+            n = self._stack.pop()
+            if n.tag in self.SKIP:
+                self._skip -= 1
+            if n.tag == "script" and self._ld is not None:
+                self.ldjson.append("".join(self._ld))
+                self._ld = None
+
+    def _open_index(self, tag):
+        for i in range(len(self._stack) - 1, 0, -1):
+            if self._stack[i].tag == tag:
+                return i
+        return -1
 
     def handle_starttag(self, tag, attrs):
-        a = dict(attrs)
-        if tag in self.SKIP and tag != "head":
-            self._skip += 1
-        if tag not in VOID:
-            if tag in NAV_TAGS or (tag not in ("html", "body", "article", "main")
-                                   and NAV_ATTR.search(f"{a.get('class') or ''} {a.get('id') or ''} {a.get('role') or ''} "
-                                                       f"{a.get('aria-label') or ''}".replace("navigation", "nav"))):
-                self._nav.append([tag, 1, []])
-            elif self._nav and self._nav[-1][0] == tag:
-                self._nav[-1][1] += 1
+        a = {k: (v or "") for k, v in attrs}
         if tag == "title":
             self._title = True
         if tag == "meta":
@@ -125,55 +210,193 @@ class _Extractor(HTMLParser):
                 self.images.append((src, (a.get("alt") or a.get("title") or "")[:200]))
         if tag == "a" and a.get("href"):
             self._a = [urllib.parse.urljoin(self.base, a["href"]), ""]
-        if tag in self.BLOCK:
-            self._out().append("\n")
+        if self._title and tag != "title" and tag not in HEAD_OK:  # an unterminated <title>
+            self._title = False
+        # a body-level tag closes an unterminated <head>
+        hi = self._open_index("head")
+        if hi > 0 and (tag == "body" or tag not in HEAD_OK):
+            self._pop_to(hi)
+        if tag in VOID:
+            if tag in ("br", "hr"):
+                self._stack[-1].kids.append("\n")
+            return
+        top = self._stack[-1].tag
+        if top == "p" and tag in P_CLOSERS:
+            self._pop_to(len(self._stack) - 1)
+        elif tag in ("li", "dt", "dd", "option", "tr", "td", "th") and top == tag:
+            self._pop_to(len(self._stack) - 1)
+        self._push(tag, a)
+        if tag == "script" and "ld+json" in a.get("type", ""):
+            self._ld = []
 
-    def _out(self) -> list:
-        return self._nav[-1][2] if self._nav else self.parts
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in VOID:
+            self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
-        if tag in self.SKIP and tag != "head" and self._skip:
-            self._skip -= 1
-        if tag in self.BLOCK:
-            self._out().append("\n")
-        if self._nav and self._nav[-1][0] == tag:
-            self._nav[-1][1] -= 1
-            if self._nav[-1][1] <= 0:
-                closed = self._nav.pop()
-                self._close_nav(closed[0], closed[2])
         if tag == "title":
             self._title = False
         if tag == "a" and self._a:
             self.links.append((self._a[0], self._a[1].strip()[:120]))
             self._a = None
+        if tag in VOID:
+            return
+        i = self._open_index(tag)
+        if i > 0:  # close it and anything left open inside it; a stray end tag is ignored
+            self._pop_to(i)
 
     def handle_data(self, data):
         if self._title:
             self.title += data
             return
+        if self._ld is not None:
+            self._ld.append(data)
+            return
         if self._skip:
             return
         if self._a is not None:
             self._a[1] += data
-        self._out().append(data)  # inside a flagged block: held back, decided when the block closes
+        self._stack[-1].kids.append(data)
 
-    def _close_nav(self, tag: str, buf: list):
-        """A class/id-flagged block (e.g. 'layout has-sidebar') can wrap the article itself: keep it when it is
-        long prose; drop headline lists, menus and teasers. <nav>/<aside>/<footer> are always dropped."""
-        txt = "".join(buf)
-        if tag in NAV_TAGS:
-            return
-        prose = [x for x in re.split(r"(?<=[.!?])\s+", " ".join(txt.split())) if len(x) > 80]
-        if len(txt) > 1200 and len(prose) >= 3:
-            self._out().append("\n" + txt + "\n")
-        if self._a is not None:
-            self._a[1] += data
+    # ------------------------------------------------------------------ rendering
+    def _measure(self):
+        """Bottom-up: text length, paragraph-text length, and whether a node holds the article container."""
+        order, todo = [], [self.root]
+        while todo:
+            n = todo.pop()
+            order.append(n)
+            todo.extend(k for k in n.kids if isinstance(k, _Node))
+        for n in reversed(order):
+            t = p = 0
+            m = n.tag in ("article", "main") or n.attrs.get("itemprop", "").lower() == "articlebody"
+            for k in n.kids:
+                if isinstance(k, str):
+                    t += len(k.strip())
+                else:
+                    t += k.tlen
+                    p += k.plen
+                    m = m or k.main
+            n.tlen, n.main = t, m
+            n.plen = t if n.tag == "p" else p
+
+    def _dropped(self, n: "_Node") -> bool:
+        if n.tag in ("html", "body", "article", "main", "#root") or n.main:
+            return False
+        if n.tag in ALWAYS_NAV:
+            return True
+        if n.plen > PROTECT_P_CHARS:
+            return False
+        if n.tag in NAV_TAGS:
+            return True
+        a = n.attrs
+        if a.get("role", "").lower() in NAV_ROLES:
+            return True
+        if "navigation" in a.get("aria-label", "").lower():
+            return True
+        return any(nav_token(t) for t in a.get("class", "").split()) or nav_token(a.get("id", ""))
+
+    def _render(self, filtered: bool) -> str:
+        out, todo = [], [self.root]
+        while todo:
+            n = todo.pop()
+            if isinstance(n, str):
+                out.append(n)
+                continue
+            if n.tag in self.SKIP or (filtered and self._dropped(n)):
+                if n.tag in self.BLOCK or n.tag in NAV_TAGS:
+                    out.append("\n")
+                continue
+            blk = n.tag in self.BLOCK
+            if blk:
+                out.append("\n")
+                todo.append("\n")
+            todo.extend(reversed(n.kids))
+        return "".join(out)
+
+    def _paragraphs(self) -> str:
+        """Unfiltered paragraph text: every top-level <p> outside script/style."""
+        out, todo = [], [self.root]
+        while todo:
+            n = todo.pop()
+            if n.tag in self.SKIP:
+                continue
+            if n.tag == "p":
+                out.append(" ".join(self._text_of(n).split()))
+                continue
+            todo.extend(reversed([k for k in n.kids if isinstance(k, _Node)]))
+        return "\n\n".join(x for x in out if x)
+
+    def _text_of(self, n) -> str:
+        out, todo = [], [n]
+        while todo:
+            x = todo.pop()
+            if isinstance(x, str):
+                out.append(x)
+            elif x.tag not in self.SKIP:
+                todo.extend(reversed(x.kids))
+        return "".join(out)
+
+    def _ld_body(self) -> str:
+        best = ""
+        for blob in self.ldjson:
+            for m in re.finditer(r'"articleBody"\s*:\s*"((?:[^"\\]|\\.)*)"', blob):
+                try:
+                    s = json.loads(f'"{m.group(1)}"')
+                except ValueError:
+                    continue
+                if len(s) > len(best):
+                    best = s
+        return best
+
+    @staticmethod
+    def _tidy(t: str) -> str:
+        t = re.sub(r"[ \t\r\f\v]+", " ", t)
+        t = re.sub(r" *\n *", "\n", t)
+        t = re.sub(r"\n{3,}", "\n\n", t)
+        return t.strip()
 
     def text(self) -> str:
-        t = "".join(self.parts)
-        t = re.sub(r"[ \t\r\f\v]+", " ", t)
-        t = re.sub(r"\n\s*\n+", "\n\n", t)
-        return t.strip()
+        self._pop_to(1)
+        self._measure()
+        t = self._tidy(self._render(True))
+        self.meta["_extract"] = "filtered"
+        self.meta["_p_chars"] = self.root.plen
+        if len(t) < 400 and self.root.plen > 5000:
+            t = self._tidy(self._paragraphs())
+            self.meta["_extract"] = "fallback: unfiltered paragraphs (navigation filter left under 400 chars)"
+        if len(t) < 400:
+            ld = self._ld_body()
+            if len(ld) > len(t):
+                t = self._tidy(ld)
+                self.meta["_extract"] = "fallback: JSON-LD articleBody"
+        if len(t) < 400:
+            full = self._tidy(self._render(False))
+            if len(full) > len(t):
+                t = full
+                self.meta["_extract"] = "fallback: whole page, unfiltered"
+        return t
+
+
+_SCRIPT_BODY = re.compile(r"(?is)(<script\b(?![^>]*ld\+json)[^>]*>)(.*?)(</script\s*>)")
+_TAG_OR_TEXT = re.compile(r"(<!--.*?-->|<[^>]*>)", re.S)
+_ATTR_VAL = re.compile(r'(=\s*")([^"]*)(")')
+
+
+def redact_html(case, html: str) -> str:
+    """Redact the text nodes and attribute values of a page (personal phone numbers, emails, home addresses,
+    protected names); tags are kept so the page still parses the same way. Script bodies (not JSON-LD) are emptied."""
+    html = _SCRIPT_BODY.sub(lambda m: m.group(1) + m.group(3), html)
+    out = []
+    for i, seg in enumerate(_TAG_OR_TEXT.split(html)):
+        if i % 2:  # a tag or comment
+            out.append(_ATTR_VAL.sub(lambda m: m.group(1) + case.redact_output(m.group(2)) + m.group(3), seg)
+                       if not seg.startswith("<!--") else "<!-- -->")
+        elif seg.strip():
+            out.append(case.clean(seg))
+        else:
+            out.append(seg)
+    return "".join(out)
 
 
 def html_to_text(html: str, base: str = "") -> tuple[str, str, list, dict]:
@@ -384,7 +607,22 @@ class Fetcher:
             resp.text = decoded
         if store:
             resp.raw = self.store_raw(final, resp.text, sha, ctype, resp.title, main)
+            if is_html:
+                resp.raw["html_file"] = self.store_html(sha, decoded)
         return resp
+
+    def store_html(self, sha: str, html: str) -> str:
+        """A redacted, compressed copy of the page's HTML (script bodies emptied), so a live case can be replayed
+        offline (tools/check_watts.py --replay) and saved as a test fixture (tools/save_fixtures.py)."""
+        try:
+            d = self.case.raw_dir / "html"
+            d.mkdir(parents=True, exist_ok=True)
+            path = d / f"{sha[:12]}.html.gz"
+            if not path.exists():
+                path.write_bytes(gzip.compress(redact_html(self.case, html).encode("utf-8")))
+            return f"raw/html/{path.name}"
+        except OSError:
+            return ""
 
     def store_raw(self, url: str, text: str, sha: str, ctype: str = "", title: str = "", main: str = "") -> dict:
         clean = self.case.clean(text, url)
