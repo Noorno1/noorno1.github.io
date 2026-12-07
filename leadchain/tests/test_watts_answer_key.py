@@ -132,6 +132,19 @@ class WattsAnswerKey(unittest.TestCase):
         self.assertIn("every key fact verified", self.failed(res))
         self.assertIn("Judge Marcelo Kopcow", res["missing"])
 
+    def test_verified_possible_fails(self):  # retest 4, A3 (L0061)
+        res = self._plant(summary="Christopher Watts will serve 3 life sentences for murdering wife",
+                          found_by="record:event", notes="event=sentence; certainty=possible; when=2018-11-19")
+        self.assertIn("certainty=possible", " ".join(res["wrong"]["L9999"]))
+        self.assertTrue(self.failed(res))
+
+    def test_ontario_namesakes_labelled(self):  # retest 4, A2 (L0067-L0069)
+        for dom in ("thepeterboroughexaminer.com", "stcatharinesstandard.ca", "ottawasun.com"):
+            hits = [l for l in self.case.leads.values() if dom in l.source_url]
+            self.assertTrue(hits, dom)
+            for l in hits:
+                self.assertIn(l.status, ("namesake?", "not-subject"), (dom, l.status))
+
     def test_unlabelled_namesake_fails(self):
         c = self.case
         bop = next(l for l in c.leads.values() if ref_id("77281-510") in l.notes)

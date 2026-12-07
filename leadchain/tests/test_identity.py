@@ -25,6 +25,7 @@ DENVERPOST = ("Chris Watts, 33, was sentenced Monday to five consecutive life se
 OHIO = ("Christopher Watts was arrested Tuesday by Cleveland police on drug charges, according to Ohio court "
         "records. Watts was booked into the Cuyahoga County jail.")
 COURTLISTENER = "United States v. Christopher Watts. District Court, N.D. Ohio. Indictment for wire fraud."
+NAME_ONLY = "United States v. Christopher Watts. Indictment for wire fraud filed in federal court."
 
 
 def watts(tmp: Path, **kw) -> Case:
@@ -73,10 +74,14 @@ class TestAssess(unittest.TestCase):
         self.assertEqual(identity.assess(self.ids, "Christopher Watts, 79, was arrested.")[0], "mismatch")
 
     def test_namesake_other_state(self):
+        # retest 4, A2: a page that puts the name in another state, with no anchor to the subject, is rejected
         st, why = identity.assess(self.ids, OHIO)
+        self.assertEqual(st, "mismatch")
+        self.assertIn("placed in a different state (Ohio)", why)
+        self.assertEqual(identity.assess(self.ids, COURTLISTENER)[0], "mismatch")
+        st, why = identity.assess(self.ids, NAME_ONLY)
         self.assertEqual(st, "namesake?")
         self.assertIn("name only", why)
-        self.assertEqual(identity.assess(self.ids, COURTLISTENER)[0], "namesake?")
 
     def test_age_alone_does_not_match_when_state_disagrees(self):
         # stricter rule: a person placed in another US state is a hard contradiction (rejected, not just possible)
@@ -154,7 +159,7 @@ class TestGate(unittest.TestCase):
         url = "https://www.courtlistener.com/opinion/1/united-states-v-watts/"
         lead = c.add_lead("document", "CourtListener opinion: United States v. Christopher Watts", ["L0001"],
                           source_url=url, found_by="courtlistener", notes=identity.note(*identity.assess(
-                              identity.subject_identifiers(c), COURTLISTENER)))
+                              identity.subject_identifiers(c), NAME_ONLY)))
         c.add_evidence(lead.lead_id, url, "source", {"sha256": "1" * 64}).tier = "T1"
         c.recompute_statuses()
         self.assertEqual(lead.status, "namesake?")
@@ -175,8 +180,9 @@ class TestGate(unittest.TestCase):
         c.save()
         self.assertEqual(g.status, "verified")
         self.assertIn("identity=matched", g.notes)
-        self.assertEqual(b.status, "namesake?")
-        self.assertEqual(cl.status, "namesake?")  # claims inherit their document's verdict
+        self.assertEqual(b.status, "not-subject")   # retest 4, A2: placed in Ohio, nothing ties it to the subject
+        self.assertIn("different state (Ohio)", identity.rejection_reason(b.notes))
+        self.assertEqual(cl.status, "not-subject")  # claims inherit their document's verdict
 
     def test_report_and_pdf_agree(self):
         c = self.c
@@ -220,7 +226,7 @@ class TestGate(unittest.TestCase):
             meta = {}
         with mock.patch("ingest.fetch_with_archive", return_value=(R(), "live")):
             st = ingest_url(self.c, None, LLM(enabled=False), "https://www.cleveland.com/x", "L0001", "ddg")
-        self.assertIn("identity=namesake?", st["doc"].notes)
+        self.assertRegex(st["doc"].notes, r"identity=(namesake\?|mismatch)")
         self.assertFalse([l for l in self.c.leads.values() if l.type == "account"])
 
 

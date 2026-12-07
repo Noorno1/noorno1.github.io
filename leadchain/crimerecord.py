@@ -32,6 +32,7 @@ from guardrails import GuardrailError, check_url
 from image_provenance import hashes_from_bytes
 from ingest import fetch_with_archive, ingest_url
 import identity
+import store
 from intl import country, fold
 from net import FetchRefused, Fetcher
 from sources import ddg_available, ddg_search, gdelt_articles
@@ -409,6 +410,10 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
         status, why = identity_match(ids, text, url=url)
         if status == "mismatch" and why[-1] == "full name not found":
             status = "unconfirmed"  # the page answered (HTTP 200): never dead; re-assessed once case facts are known
+        if store.TITLE_ONLY in identity.reason_of(doc.notes):  # judged on its title before: the page decides now
+            doc.notes = case.strip_identity(doc.notes)
+            if doc.status in ("namesake?", "not-subject"):
+                doc.status = "open"
         if not identity.parse_note(doc.notes):
             doc.notes += "; " + identity.note(status, why)
         if status == "unconfirmed":

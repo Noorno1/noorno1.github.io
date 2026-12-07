@@ -122,7 +122,8 @@ class TestRecord(unittest.TestCase):
         self.assertEqual(crimerecord.identity_match(ids, "John Example, 33, of Frederick was arrested.",
                                                     date(2018, 11, 19))[0], "matched")
         self.assertEqual(crimerecord.identity_match(ids, "John Example, 33, was arrested.")[0], "namesake?")
-        self.assertEqual(crimerecord.identity_match(ids, "John Example was arrested in Ohio.")[0], "namesake?")
+        # retest 4, A2: another state next to the name and nothing tying it to the subject: rejected
+        self.assertEqual(crimerecord.identity_match(ids, "John Example was arrested in Ohio.")[0], "mismatch")
         self.assertEqual(crimerecord.identity_match(ids, "John Example, 71, was arrested.")[0], "mismatch")
         self.assertEqual(crimerecord.identity_match(ids, "Someone else was arrested.")[0], "mismatch")
 

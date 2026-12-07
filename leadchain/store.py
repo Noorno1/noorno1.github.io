@@ -59,6 +59,7 @@ AUTO_SOURCES = ("record:", "courtlistener", "fbi", "interpol", "un-sanctions", "
                 "news", "rss", "wikipedia", "wikidata", "wayback", "internet-archive", "chronicling-america", "commons",
                 "name:", "footprint", "state:", "cdoc", "seed-pack")
 GATED_TYPES = {"claim", "document", "mention", "media"}
+TITLE_ONLY = "from the search title only, not fetched"
 
 
 def is_auto(found_by: str) -> bool:
@@ -155,6 +156,14 @@ class Case:
         if not self.meta_path.exists():
             raise FileNotFoundError(f"no case '{slug}' at {self.dir} (run new-case first)")
         self.meta = json.loads(self.meta_path.read_text())
+        # A1 (retest 4): an older version could put the subject's own surname on the redact list ("Watts" ->
+        # "[victim]"). Such entries are removed; the case is marked so the lookup can start it again cleanly.
+        if self.meta.get("redact_hashes"):
+            import protect
+            removed = protect.purge_subject(self.meta["redact_hashes"],
+                                            [self.meta["subject"]["name"]] + list(self.meta["subject"].get("aliases", [])))
+            if removed:
+                self.meta["subject_redaction_damage"] = self.meta.get("subject_redaction_damage", 0) + removed
         self.leads: dict[str, Lead] = {}
         self.evidence: list[Evidence] = []
         self._load()
@@ -246,6 +255,41 @@ class Case:
         safe_write(self.evidence_path, self._csv(EVIDENCE_COLUMNS, [asdict(e) for e in self.evidence]))
         safe_write(self.meta_path, json.dumps(self.meta, indent=2))
 
+    def reset_for_rerun(self, reason: str) -> Path:
+        """Start the case again with the same subject and facts. Nothing is deleted: the whole case folder is first
+        copied to cases/<slug>.bak-YYYYMMDD-HHMM/, then leads.csv, evidence.csv and raw/ are renamed to
+        *.bak-YYYYMMDD-HHMM inside the case. Used when the stored text itself is damaged (A1: an older redactor
+        replaced the subject's name, so the saved pages no longer contain it)."""
+        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        dest = self.base / f"{self.slug}.bak-{stamp}"
+        i = 1
+        while dest.exists():
+            dest = self.base / f"{self.slug}.bak-{stamp}-{i}"
+            i += 1
+        shutil.copytree(self.dir, dest)
+        for p in (self.leads_path, self.evidence_path, self.raw_dir):
+            if p.exists():
+                q = p.with_name(f"{p.name}.bak-{stamp}")
+                j = 1
+                while q.exists():
+                    q = p.with_name(f"{p.name}.bak-{stamp}-{j}")
+                    j += 1
+                p.rename(q)
+        self.raw_dir.mkdir(parents=True, exist_ok=True)
+        keep = ("slug", "case_name", "profile", "created_at", "subject", "business", "people", "protected", "photos",
+                "redact_hashes")
+        resets = self.meta.get("resets", []) + [{"at": now_iso(), "reason": reason, "backup": dest.name}]
+        self.meta = {k: self.meta[k] for k in keep if k in self.meta}
+        self.meta["resets"] = resets
+        self.leads, self.evidence, self._raw_cache = {}, [], {}
+        s = self.subject
+        self.add_lead("person", f"{s['name']} — case subject ({s.get('role', 'unknown')})", parents=[],
+                      found_by="new-case", depth=0, confidence=1.0,
+                      notes=f"location={s.get('location', '')}; employer={s.get('employer', '')}; "
+                            f"age={s.get('age_range') or s.get('dob', '')}")
+        self.save()
+        return dest
+
     def _seal_rejected(self):
         """A namesake rejected as not the subject is somebody else: keep a count and the reason, withhold the rest
         (name details, age, register number, facility, release date, page title, quotes). Identifiers are kept only
@@ -283,6 +327,9 @@ class Case:
         d = (self.meta.get("business") or {}).get("domain", "")
         return (registered_domain(d),) if d else ()
 
+    def subject_names(self) -> list[str]:
+        return [self.subject["name"]] + list(self.subject.get("aliases", []))
+
     def protected(self) -> list[dict]:
         return self.meta.get("protected", [])
 
@@ -293,7 +340,14 @@ class Case:
         mode = "business" if (self.redact_mode == "business" and on_biz) else "strict"
         if text and self.profile != "sales-prospect":  # minors, victims' relatives, private witnesses join the list
             import protect
-            protect.remember(self, protect.detect(text, [self.subject["name"]] + list(self.subject.get("aliases", []))))
+            review: list[str] = []
+            protect.remember(self, protect.detect(text, self.subject_names(), review))
+            if review:  # a bare shared surname in a protected-person pattern: kept, the sentence marked for review
+                queue = self.meta.setdefault("redact_review", [])
+                for sent in review:
+                    sent = self.redact_output(sent)[:300]
+                    if sent not in queue and len(queue) < 100:
+                        queue.append(sent)
         out = redact(text, mode=mode, business_domains=biz, protected=self.protected())[0]
         return self.redact_output(out)
 
@@ -416,7 +470,11 @@ class Case:
         """'matched' | 'namesake?' | 'mismatch' | 'unconfirmed', or None when the gate does not apply."""
         if self.profile != "crime":
             return None
-        tag = __import__("identity").parse_note(lead.notes)
+        import identity
+        tag = identity.parse_note(lead.notes)
+        if tag and TITLE_ONLY in identity.reason_of(lead.notes) and any(e.raw_sha256 for e in self.evidence_for(lead.lead_id)):
+            lead.notes = self.strip_identity(lead.notes)  # the page is fetched now: judge the page, not the title
+            tag = None
         if tag:
             return tag
         if lead.type not in GATED_TYPES or not is_auto(lead.found_by):
@@ -427,15 +485,34 @@ class Case:
                 t = __import__("identity").parse_note(p.notes)
                 if t:
                     return t
-        if not any(e.raw_sha256 for e in self.evidence_for(lead.lead_id)):
-            return "unconfirmed"  # nothing fetched yet: decide later
         import identity
+        if not any(e.raw_sha256 for e in self.evidence_for(lead.lead_id)):
+            # A2 (retest 4): an unfetched search hit that names the subject in full is judged on its title: a
+            # contradiction there is not-subject; fewer than two anchors is a possible namesake (never matched).
+            if not lead.summary or lead.type not in ("mention", "document"):
+                return "unconfirmed"
+            st, why = identity.assess(identity.subject_identifiers(self), lead.summary, url=lead.source_url)
+            if why and why[-1] == "full name not found":
+                return "unconfirmed"  # nothing fetched yet: decide later
+            if st == "matched":
+                st, why = "namesake?", why + ["a search title alone never matches"]
+            mark = TITLE_ONLY
+            why = (why[:-1] + [mark, why[-1]]) if st == "mismatch" else why + [mark]
+            lead.notes = (lead.notes + "; " if lead.notes else "") + identity.note(st, why)
+            return st
         text = self._raw_text(lead)
         if not text:
             return "unconfirmed"
         st, why = identity.page_verdict(identity.subject_identifiers(self), text, url=lead.source_url)
         lead.notes = (lead.notes + "; " if lead.notes else "") + identity.note(st, why)
         return st
+
+    @staticmethod
+    def strip_identity(notes: str) -> str:
+        """Notes without their identity tag (and its rejected= part)."""
+        tag_re = (r"(?:;\s*)?identity[= ](?:matched|namesake\?|unconfirmed|mismatch)(?:\s*\((?:[^()]|\([^()]*\))*\))?"
+                  r"(?:; rejected=[^;|]*)?")
+        return re.sub(tag_re, "", notes or "", count=1).strip("; ")
 
     def reassess_identity(self) -> int:
         """Re-check automated pages that were only possible matches (or unconfirmed) against the case facts learned
@@ -451,16 +528,17 @@ class Case:
             old = identity.parse_note(lead.notes)
             # possible matches, unconfirmed pages, and fetched pages where the name was not found in full (an alias
             # or short name with an anchor can match now); never a rejected namesake (a hard contradiction)
+            title_only = TITLE_ONLY in identity.reason_of(lead.notes)
             retry = old in ("namesake?", "unconfirmed") or (
-                old == "mismatch" and "full name not found" in identity.reason_of(lead.notes))
-            if lead.type not in ("document", "mention") or not retry \
-                    or not is_auto(lead.found_by) or lead.status in ("not-subject", "verified"):
+                old == "mismatch" and ("full name not found" in identity.reason_of(lead.notes) or title_only))
+            if lead.type not in ("document", "mention") or not retry or not is_auto(lead.found_by) \
+                    or lead.status == "verified" or (lead.status == "not-subject" and not title_only):
                 continue
             text = self._raw_text(lead)
             if not text:
                 continue
             st, why = identity.page_verdict(ids, text, url=lead.source_url)
-            if st == old or (st == "mismatch" and old == "mismatch"):
+            if (st == old or (st == "mismatch" and old == "mismatch")) and not title_only:
                 continue
             tag = identity.note(st, why)
             lead.notes = re.sub(tag_re, tag, lead.notes, count=1)
@@ -521,6 +599,9 @@ class Case:
         return ""
 
     def verification_basis(self, lead: Lead) -> tuple[bool, str]:
+        cert = re.search(r"\bcertainty=(\w+)", lead.notes or "")
+        if cert and cert.group(1) != "fact":  # A3 (retest 4): a reported possibility is never verified
+            return False, f"certainty={cert.group(1)}: only a stated fact (certainty=fact) can be verified"
         evs = [e for e in self.evidence_for(lead.lead_id) if e.raw_sha256]
         if lead.source_tier == "T4":
             return False, "T4 source (needs public confirmation)"
@@ -555,7 +636,8 @@ class Case:
             if lead.status == "dead":
                 continue
             ident = self.identity_of(lead) if any(e.raw_sha256 for e in self.evidence_for(lead.lead_id)) \
-                or __import__("identity").parse_note(lead.notes) else None
+                or __import__("identity").parse_note(lead.notes) \
+                or (lead.type in ("mention", "document") and is_auto(lead.found_by)) else None
             if ident == "mismatch":
                 why = __import__("identity").reason_of(lead.notes)
                 if "full name not found" in why:  # a fetched page that does not name the subject: open, not dead

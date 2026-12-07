@@ -95,6 +95,7 @@ NYT_P = page("Chris Watts Sentenced to Life for Killing Pregnant Wife and Daught
 AP_P = page("Colorado man gets life in prison for killing pregnant wife, daughters - AP News",
             "Nov. 19, 2018. GREELEY, Colo. (AP) — Chris Watts, 33, was sentenced on Nov. 19, 2018 in Weld County "
             "to five life sentences without parole. "
+            "The victims, Watts and her two daughters, were found on an oil site; her husband, Watts, led police there. "
             "Christopher Watts was born May 16, 1985, in Spring Lake, North Carolina, and later moved to Frederick.")
 GREELEY_P = page("Chris Watts pleads guilty - Greeley Tribune",
                  "Chris Watts, 33, of Frederick pleaded guilty on November 6, 2018 and is expected to be sentenced "
@@ -120,8 +121,17 @@ COURTLISTENER = json.dumps({"results": [{"caseName": "United States v. Christoph
 BOP = json.dumps({"InmateLocator": [{"nameFirst": "CHRISTOPHER", "nameLast": "WATTS", "age": str(NOW + 1),
                                      "inmateNum": "77281-510", "faclName": "Yazoo City Low II",
                                      "actRelDate": "10/15/2025"}]}).encode()
-GDELT = json.dumps({"articles": [{"url": "https://www.cleveland.com/2019/03/02/watts-arrest.html",
-                                  "title": "Christopher Watts arrested", "seendate": "20190302T000000Z"}]}).encode()
+GDELT = json.dumps({"articles": [
+    {"url": "https://www.cleveland.com/2019/03/02/watts-arrest.html", "title": "Christopher Watts arrested",
+     "seendate": "20190302T000000Z"},
+    # retest 4, A2: other men named Christopher Watts in Ontario (T3, not fetched): labelled from the title
+    {"url": "https://www.thepeterboroughexaminer.com/news/2023/05/10/child-killer-arrested.html",
+     "title": "Child killer Christopher Watts arrested unlawfully at large", "seendate": "20230510T000000Z"},
+    {"url": "https://www.stcatharinesstandard.ca/news/2023/05/10/child-killer-arrested.html",
+     "title": "Child killer Christopher Watts arrested unlawfully at large", "seendate": "20230510T000000Z"},
+    {"url": "https://ottawasun.com/news/local-news/sex-offender-christopher-watts",
+     "title": "Ottawa police warn public about sex offender Christopher Watts", "seendate": "20210301T000000Z"},
+]}).encode()
 WAYBACK_CBS = json.dumps({"archived_snapshots": {"closest": {"available": True, "url": CBS_ARCHIVE,
                                                              "timestamp": "20180822000000", "status": "200"}}}).encode()
 NO_SNAPSHOT = json.dumps({"archived_snapshots": {}}).encode()

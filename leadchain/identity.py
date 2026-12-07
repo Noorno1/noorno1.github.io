@@ -393,6 +393,63 @@ def placed_elsewhere(ids, text: str, spans) -> str | None:
     return None
 
 
+# places outside the US that put a same-named person somewhere else (retest 4, A2: Ontario namesakes)
+FOREIGN = {
+    "Canada": ["canada", "canadian", "ontario", "quebec", "british columbia", "alberta", "manitoba", "saskatchewan",
+               "nova scotia", "new brunswick", "newfoundland", "toronto", "ottawa", "montreal", "vancouver", "calgary",
+               "edmonton", "winnipeg", "st. catharines", "st catharines", "peterborough", "niagara", "brampton",
+               "mississauga", "kitchener", "sudbury", "barrie", "oshawa", "kingston, ont", "hamilton, ont",
+               "london, ont", "ont.", "b.c."],
+    "the United Kingdom": ["england", "scotland", "wales", "united kingdom", "manchester", "birmingham, uk", "glasgow"],
+    "Australia": ["australia", "new south wales", "queensland", "tasmania", "sydney", "melbourne", "brisbane"],
+    "New Zealand": ["new zealand", "auckland", "wellington, nz", "christchurch"],
+    "Ireland": ["republic of ireland", "dublin"],
+    "South Africa": ["south africa", "johannesburg", "cape town"],
+}
+_NEWSPAPER = r"(?:post|times|daily|herald|sun|star|standard|examiner|journal|news|tribune|gazette)"
+
+
+def _near(t: str, spans, width: int = 250) -> list[str]:
+    return [t[max(0, a - width):b + width] for a, b in spans]
+
+
+def placed_abroad(ids, text: str, spans) -> str | None:
+    """A US subject's name next to a place in another country, on a page that never names the subject's own place
+    ("Christopher Watts ... arrested in Peterborough, Ontario"). Returns the country."""
+    if not ids.get("state") or location_evidence(ids, text)[0] or jurisdiction_in(ids, text):
+        return None
+    t = fold(text)
+    for w in _near(t, spans):
+        for country, places in FOREIGN.items():
+            for pl in places:
+                if re.search(r"(?<![a-z])" + re.escape(pl) + (r"(?![a-z])" if not pl.endswith(".") else ""), w) and \
+                        not re.search(r"(?<![a-z])" + re.escape(pl) + r"\s+" + _NEWSPAPER + r"\b", w):
+                    return country
+    return None
+
+
+def other_state_near(ids, text: str, spans) -> str | None:
+    """Another US state next to the subject's name on a page that never names the subject's state, location or
+    court (and is not the state the subject is held in). Newspaper names ("New York Times") do not count."""
+    if not ids.get("state") or location_evidence(ids, text)[0] or jurisdiction_in(ids, text):
+        return None
+    ok = {CODE_TO_STATE[ids["state"]], CODE_TO_STATE.get(ids.get("custody_state") or "", "")}
+    t = fold(text)
+    for w in _near(t, spans):
+        for n in US_STATES:
+            if n in ok:
+                continue
+            for m in re.finditer(r"\b" + re.escape(n) + r"\b", w):
+                after = w[m.end():m.end() + 12]
+                before = w[max(0, m.start() - 6):m.start()]
+                if re.match(r"\s+" + _NEWSPAPER + r"\b", after) or (n == "virginia" and before.endswith("west ")):
+                    continue
+                return n.title()
+    return None
+
+
+AT_LARGE_RE = re.compile(r"\b(unlawfully at large|escaped (?:from|inmate|prisoner)|walked away from|on the run|"
+                         r"prison escape|escapee)\b")
 RELEASED_RE = re.compile(r"\b(released from (?:prison|jail|custody|federal custody)|was paroled|granted parole|"
                          r"walked free|freed from prison)\b")
 
@@ -517,6 +574,8 @@ def assess(ids, text: str, when: date | None = None, url: str = "", record: dict
     t = fold(text)
     if ids.get("life") and any(RELEASED_RE.search(t[max(0, a - 120):b + 160]) for a, b in spans):
         return "mismatch", reasons + ["reported released, but the subject is serving life without parole"]
+    if ids.get("life") and any(AT_LARGE_RE.search(t[max(0, a - 120):b + 160]) for a, b in spans):
+        return "mismatch", reasons + ["reported at large, but the subject is serving life in prison"]
     if record:
         if record.get("custody") == "federal" and ids.get("custody") == "state":
             return "mismatch", reasons + ["federal custody (Bureau of Prisons), but the subject is held in state prison"]
@@ -539,6 +598,13 @@ def assess(ids, text: str, when: date | None = None, url: str = "", record: dict
         anchors.append("known sentence")
     if ids.get("employer") and _has(t, ids["employer"]):
         anchors.append("employer")
+    if not anchors:  # nothing ties the page to the subject, and it puts the name somewhere else
+        abroad = placed_abroad(ids, text, spans)
+        if abroad:
+            return "mismatch", reasons + weak + [f"placed in another country ({abroad})"]
+        st = other_state_near(ids, text, spans)
+        if st:
+            return "mismatch", reasons + weak + [f"placed in a different state ({st})"]
     reasons += anchors + weak
     if len(anchors) >= 2:
         return "matched", reasons

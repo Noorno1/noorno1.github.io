@@ -1,0 +1,19 @@
+{
+  "_note": "Search hits for other men named Christopher Watts (Ontario, Canada), as the retest-4 live run listed them (L0067-L0069). Titles as published; page bodies were not fetched (T3).",
+  "hits": [
+    {"url": "https://www.thepeterboroughexaminer.com/news/2023/05/10/child-killer-arrested.html",
+     "title": "Child killer Christopher Watts arrested unlawfully at large", "expect": ["namesake?", "not-subject"]},
+    {"url": "https://www.stcatharinesstandard.ca/news/2023/05/10/child-killer-arrested.html",
+     "title": "Child killer Christopher Watts arrested unlawfully at large", "expect": ["namesake?", "not-subject"]},
+    {"url": "https://ottawasun.com/news/local-news/sex-offender-christopher-watts",
+     "title": "Sex offender Christopher Watts", "expect": ["namesake?", "not-subject"]}
+  ],
+  "pages": [
+    {"url": "https://www.thepeterboroughexaminer.com/news/2023/05/10/child-killer-arrested.html",
+     "text": "Peterborough police say Christopher Watts, a federal offender, was arrested in Peterborough, Ontario on Tuesday after he was declared unlawfully at large. Watts is serving a sentence for offences against a child.",
+     "expect": "not-subject"},
+    {"url": "https://ottawasun.com/news/local-news/sex-offender-christopher-watts",
+     "text": "Ottawa police are warning the public that Christopher Watts, a convicted sex offender, has been released and will live in the Ottawa area.",
+     "expect": "not-subject"}
+  ]
+}

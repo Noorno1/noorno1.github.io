@@ -28,6 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import identity  # noqa: E402
+from tiers import registered_domain  # noqa: E402
 from store import Case, is_auto, ref_id  # noqa: E402
 
 DEFAULT_KEY = ROOT / "tests" / "fixtures" / "watts_answer_key.json"
@@ -104,6 +105,9 @@ def evaluate(c, key: dict, pdf_text: str | None = None) -> dict:
             flag(l, f"wrong person ({why[-1]})")
         if re.search(r"(?i)\bread more\b|\brelated (?:stories|articles)\b", l.summary):
             flag(l, "navigation / related-stories text taken as a fact")
+        cert_m = re.search(r"\bcertainty=(\w+)", l.notes or "")
+        if cert_m and cert_m.group(1) != "fact":
+            flag(l, f"verified with certainty={cert_m.group(1)} (only a stated fact can be verified)")
         if l.found_by != "record:event":
             continue
         kv = _kv(l.notes)
@@ -126,6 +130,15 @@ def evaluate(c, key: dict, pdf_text: str | None = None) -> dict:
     # namesakes from the key must be kept and labelled
     namesakes = []
     for ns in key["namesakes"]:
+        if ns.get("match_domain"):  # a same-named person's page (retest 4, A2: Ontario namesakes)
+            hits = [l for l in c.leads.values() if l.source_url.startswith("http")
+                    and registered_domain(l.source_url) == ns["match_domain"]]
+            for l in hits:
+                namesakes.append((l, "not-subject" if l.status in ("namesake?", "not-subject") else l.status,
+                                  identity.rejection_reason(l.notes) or identity.reason_of(l.notes)))
+            if not hits:
+                namesakes.append((None, "not returned in this run", ns["why"]))
+            continue
         hits = [l for l in c.leads.values() if ns["match"] in _text(l) or ref_id(ns["match"]) in (l.notes or "")]
         for l in hits:
             namesakes.append((l, l.status, identity.rejection_reason(l.notes)))
@@ -170,6 +183,9 @@ def evaluate(c, key: dict, pdf_text: str | None = None) -> dict:
          "; ".join(f"{l.lead_id} is {s}" for l, s, _ in unlabelled) or "ok"),
         ("no wrong event labels", not [k for k, v in wrong.items() if any("label" in x for x in v)],
          "; ".join(f"{k}: {v[0]}" for k, v in wrong.items() if any("label" in x for x in v)) or "none"),
+        ("no verified lead marked certainty=possible (only stated facts are verified)",
+         not [k for k, v in wrong.items() if any("certainty=" in x for x in v)],
+         "; ".join(k for k, v in wrong.items() if any("certainty=" in x for x in v)) or "none"),
         ("no navigation / related-stories text verified",
          not [k for k, v in wrong.items() if any("navigation" in x for x in v)], ""),
         ("every key fact verified", not missing, "missing: " + "; ".join(missing) if missing else "all found"),
@@ -177,7 +193,8 @@ def evaluate(c, key: dict, pdf_text: str | None = None) -> dict:
          "; ".join(step_gaps) or ("ok" if doc_ok else f"DOC lookup did not cover {cu['state']}")),
         (f"at least {TARGET:.0%} of verified leads correct", pct >= TARGET, f"{correct}/{n} = {pct:.1%}"),
         ("redaction scan: no protected name in any output", not red["leaks"],
-         "; ".join(f"{k}: {', '.join(v)}" for k, v in red["leaks"].items()) or
+         "; ".join(f"{k}: {', '.join(v)} ({', '.join(repr(x) for x in red.get('strings', {}).get(k, []))})"
+                   for k, v in red["leaks"].items()) or
          f"{len(red['checked'])} outputs, {red['names_on_list']} names on the redact list"),
     ]
     return {"verified": n, "correct": correct, "pct": pct, "wrong": wrong, "facts": facts, "missing": missing,

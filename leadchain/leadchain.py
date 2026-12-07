@@ -182,6 +182,9 @@ def _final_scan(c, extra_paths=()) -> dict:
     if res["leaks"]:
         print("REDACTION SCAN: FAIL — protected names still present in: " +
               "; ".join(f"{k} ({', '.join(v)})" for k, v in res["leaks"].items()), file=sys.stderr)
+        for k, strings in res.get("strings", {}).items():  # console only: the exact strings that failed
+            for st in strings:
+                print(f"  {k}: {st!r}", file=sys.stderr)
         raise SystemExit(3)
     print(f"redaction scan: PASS ({len(res['checked'])} outputs checked, {res['names_on_list']} protected "
           f"name variants on the redact list)", file=sys.stderr)
@@ -291,6 +294,11 @@ def cmd_lookup(a):
             c.meta["subject"].setdefault("case_numbers", [])
             if n not in c.meta["subject"]["case_numbers"]:
                 c.meta["subject"]["case_numbers"].append(n)
+        if c.meta.get("subject_redaction_damage"):
+            # A1: an older version redacted the subject's own name in the stored pages and leads; start again
+            dest = c.reset_for_rerun("an older redactor replaced the subject's own name; stored pages re-fetched")
+            print(f"case {c.slug}: the stored pages and leads had the subject's own name redacted by an older "
+                  f"version. The case was copied to {dest} and is being rebuilt.", file=sys.stderr)
         c.save()
     except FileNotFoundError:
         c = Case.create(a.name, "crime", case_name=f"{a.name}: record lookup", aliases=a.alias or [], dob=a.dob or "",

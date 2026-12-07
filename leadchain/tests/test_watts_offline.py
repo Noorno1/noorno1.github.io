@@ -97,8 +97,10 @@ class TestWattsOffline(unittest.TestCase):
                 code = check_watts.main("christopher-watts-record", key_path=None)
             self.assertEqual(code, 0, out.getvalue())
             self.assertGreaterEqual(stats["wikipedia"], 1)
-            names = [l for l in c.leads.values() if l.status == "namesake?"]
-            self.assertTrue(any("N.D. Ohio" in l.summary for l in names), [l.summary for l in names])
+            # retest 4, A2: a same-named record placed in another state (N.D. Ohio) with no anchor is rejected
+            names = [l for l in c.leads.values() if l.status == "not-subject"]
+            self.assertTrue(any("courtlistener.com" in l.source_url and "different state (Ohio)" in l.notes
+                                for l in names), [(l.summary, l.notes) for l in names])
             self.assertFalse([l for l in c.leads.values() if l.found_by == "record:bop" and l.status == "verified"])
             sheet = (c.dir / "record.md").read_text()
             self.assertIn("Convicted", sheet.split("**Status:**")[1][:80])
