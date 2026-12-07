@@ -1,5 +1,107 @@
 # LeadChain changelog
 
+## 2026-12-07 (retest 5, the usefulness bench and the dark-web module)
+
+Qwen is still the only LLM, and no model was downloaded. The hard rules are unchanged: no face recognition, drafts
+only, secrets only in `.env`, honest licences, official sources first, no aggregator or mugshot-extortion sites,
+never print secrets, and the two-anchor identity rule. No check was weakened to make a test pass.
+
+### Retest 5, part A (F1-F6)
+- **F1/F4: facts from verified pages.** A page verified by agreement (two or more independent domains) teaches its
+  case facts: case number, date of birth, sentence terms and custody facility (Dodge). Facts from a namesake page
+  are never learned, and that page stays `not-subject`.
+- **F2/F3: dates and boilerplate.** Dated spans such as "Aug. 15" and "Nov. 6" are read correctly. Boilerplate
+  sentences (related stories, navigation) no longer become events.
+- **F5: deterministic replay.** A live lookup records a replay tape in `raw/tape/`: every redacted answer, error
+  and refusal in the order the run saw them, plus Qwen's answers. Replaying the tape gives the same case, lead
+  for lead.
+- **F6: redaction over-reach.** A sentence-start "The" used to be taken for a witness's name and redacted.
+  - Redaction now needs a real name and never replaces a common word.
+  - Old common-word entries are purged from the redact list.
+
+### Retest 5, part B (G1-G5)
+- Press re-hosts of agency footage are link-only and keep a link to the agency original.
+- CourtListener dockets need two anchors.
+- The listing check counts noise items.
+- Search and locator forms are `kind=portal`.
+- The evidence cache is redacted.
+- A missing key gives a clear message: "YouTube skipped: no key (no YOUTUBE_API_KEY in leadchain/.env)".
+- The evidence checks can run offline.
+
+### Retest 5, T1-T3
+- Fixture backups are kept outside `tests/`.
+- The offline test no longer depends on a live case.
+- `save_fixtures --refresh` replaces a fixture, after backing it up.
+
+### Usefulness bench (U1-U8)
+
+Every fix is generic: any US state, any case. Nothing is tuned to the bench answer keys, which live outside the
+repository.
+
+- **U1: primary documents are T1.**
+  - `primarydocs.py` and `court_doc_hosts.csv` list per-state court document hosts: Idaho and Florida (district
+    courts of appeal and the Supreme Court) as well as Colorado. A host disallowed by robots.txt is read only
+    from its Wayback copy.
+  - Other sources: the U.S. Supreme Court docket, CourtListener opinions and free RECAP files (token from
+    `.env`, never PACER), and DocumentCloud, as a labelled T2 copy.
+  - A scanned PDF with no text layer is marked needs-OCR.
+- **U2: case details.**
+  - Case-number forms: county-coded (`CR29-22-2805`), appeal (`4D11-3567`), federal (`9:20-cv-80000`) and
+    Supreme Court docket numbers.
+  - New facts: the prosecutor, the prosecuting office, the investigating agencies, charges with counts ("5 counts
+    of first-degree murder") and DOC numbers. None of them is an identity anchor.
+  - New events: filing, venue change, mistrial, retrial, reversal, habeas, certiorari denied, and custody
+    transfer.
+  - `record.md` has a "Case facts" table.
+- **U3: DOC records.** A record counts only when the person's detail page is fetched and matches two anchors:
+  Florida by DC number, Idaho by IDOC number (`/content/prisons/resident-client-search/details/<n>`), or a hit
+  on the department's own site. A search form is never a record.
+- **U4: portals.** Search and locator forms are `kind=portal`. They are never a mugshot and never evidence of a
+  fact. Evidence titles state only what the page shows.
+- **U5: input is never a finding.** A date of birth or location given on the command line is labelled "search
+  input, not a finding". It appears as a fact only when a source states it.
+- **U6: replay and fixtures for any case.**
+  - `tools/bench_replay.py <slug>` replays a lookup or expand run into `cases/<slug>-replay/` and compares it
+    lead by lead. Exit codes: 0 identical, 1 different, 2 no case or no tape.
+  - `lc expand` records a tape.
+  - `tools/save_fixtures.py --case <slug> [--bundle]` works for any slug.
+- **U7: briefs.**
+  - `scribe-brief.md` (crime) lists verified facts only, with a dated timeline. A short timeline says so instead
+    of being padded.
+  - `outreach-card.md` (sales) gives services, the public business contact and one evidenced pain point with its
+    check date. It ends with a DRAFT opener of at most 90 words, never sent, and does a read-only dedupe against
+    `~/n8n/data/leads.csv`.
+  - T4, needs-public-confirm and dark-web leads never reach either file.
+- **U8: time limits.** Crime runs get 900 s and prospect runs 300 s. Per-stage timings are printed and stored in
+  `case.json`. Page fetching stops at a recorded point, which a replay repeats.
+
+### Section D: dark-web module (off by default)
+- **The command.** `./lc darkweb <case> --budget N` runs only when `LEADCHAIN_DARKWEB=1` is set and
+  `robin_available()` finds Robin, Docker and a compose file. It writes `cases/<slug>/darkweb/leads.jsonl` and
+  `query-log.jsonl`.
+- **Refusal order.** A run is refused when the module is disabled, when Robin is not found, when any cloud LLM
+  key is set (only the key name is shown, never its value), when the subject is not on
+  `darkweb_allowlist.txt` or is not charged or convicted, or when `robin_safe/prove_isolation.py` fails.
+- **The container.** `robin_safe/` has a container definition with a read-only root, `cap_drop: ALL`,
+  no-new-privileges, one writable mount (`/output`), and local Qwen at `host.docker.internal:8766/v1`. The env
+  example used to say 8765.
+  - `prove_isolation.py` checks all of this, plus no host network, no Docker socket, no `tor-hidden-service`
+    mount and no cloud key.
+  - The `tor-hidden-service` folder is flagged for Clover to move into a backup (`FLAG-for-Clover.md`), not
+    deleted.
+- **What it searches and keeps.**
+  - It searches text only, for the allow-listed subject's names, never a protected person's.
+  - Leak, dump, dox, market and file pages are dropped and logged only as `blocked: <category>`.
+  - A prohibited category aborts the run, purges that run's own output folder and logs only
+    `aborted: prohibited category`. This is the one place anything is removed; D3 asks for it explicitly.
+  - Kept items are T4, needs-public-confirm and `found_by=robin`. Code pins them, so they can never be verified,
+    whatever else agrees.
+- **Tests.** The tests run offline, on recorded fixtures only (`tests/test_darkweb_offline.py`). The build never
+  touches Tor.
+
+### Tests
+369 offline tests pass (2 skipped). The live 9 commands and the 4 bench cases need the Mac (see the README).
+
 ## 2026-12-07 (retest 4 and `lc evidence`)
 
 Qwen is still the only LLM. There are no new models, paid APIs or LLMs, and `llm.py` is unchanged. The

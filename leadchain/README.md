@@ -105,6 +105,7 @@ Run every command through `./lc`, which uses the venv.
 | `./lc evidence pack CASE` | Writes `evidence-pack/`: the downloaded files, manifest.json, evidence_items.csv and EVIDENCE.md |
 | `./lc evidence request-draft CASE "Agency" --items E0001 [--fee-cap 25]` | Writes a records-request draft to `drafts/`, headed "DRAFT: not sent". You review it and send it yourself |
 | `./lc lookup ... --evidence` / `./lc expand CASE --evidence` | Runs `evidence discover` after the lookup or expand |
+| `./lc darkweb CASE [--budget 4]` | Dark-web text leads through the isolated robin-safe container. **Off by default**: needs `LEADCHAIN_DARKWEB=1`, Robin plus Docker, a subject on `darkweb_allowlist.txt`, no cloud LLM key, and a passing `robin_safe/prove_isolation.py`. Leads are always T4 and needs-public-confirm |
 | `./lc platforms` | Lists every platform and country covered |
 | `./lc list` | Lists cases |
 
@@ -216,7 +217,21 @@ Every link in the PDF is clickable, and lead IDs match leads.csv and the graph. 
   - The vault comes from `--vault`, `[paths] obsidian_dir` or `LEADCHAIN_OBSIDIAN` (default `~/Obsidian/fts-ops`).
   - Every case note links to the hub note `[[Tabish]]` (`[obsidian] hub`). The hub lists every case once, and is backed up before a line is appended.
 - **seed_pack.py**, **hermes.py**: the `seed-pack` and `queue-job` commands. See **BRIEF-leadchain.md** for queue agents.
-- **robin_hook.py**: an inactive hook. It can import Robin's JSONL output as T4 leads, which are always needs-public-confirm. LeadChain itself refuses `.onion` hosts.
+- **primarydocs.py** with **court_doc_hosts.csv**: primary court documents (T1), found for each state.
+  - Court document hosts by state. A host that robots.txt disallows is read only from its Wayback copy.
+  - The U.S. Supreme Court docket.
+  - CourtListener opinions and free RECAP files (`COURTLISTENER_TOKEN`, never PACER).
+  - DocumentCloud, as a labelled T2 copy.
+  - Scanned PDFs are marked needs-OCR.
+  - To add a state, add rows to the CSV.
+- **briefs.py**: `scribe-brief.md` (crime) and `outreach-card.md` (sales), written by `lookup` and `report`.
+  - Both use verified, non-T4 material only.
+  - The outreach opener is a DRAFT of at most 90 words, and nothing is sent.
+  - Dedupe against `~/n8n/data/leads.csv` is read-only.
+- **timing.py**: per-stage timings, printed as `[time] …` and kept in `case.json`.
+  - Crime runs have a 900 s limit and prospect runs 300 s. Page fetching stops at a recorded point.
+- **robin_hook.py** and **darkweb.py**: the dark-web module, which is off by default (see "Dark-web module" below).
+  LeadChain's own fetcher still refuses every `.onion` host.
 
 ## Tiers (worldwide)
 
@@ -336,9 +351,48 @@ open cases/christopher-watts-record/EVIDENCE.md
 
 `check_watts.py` fails on a wrong-person record (such as BOP 77281-510), an unlabelled namesake, a wrong event label or date, a missing key fact, a skipped DOC or docket step, fewer than 95% of verified leads correct, or a redaction leak. `--structure-only` runs only the structural checks. See `CHANGELOG.md`.
 
+## Usefulness bench (on the Mac)
+
+The four bench commands are in `~/HermesOps/proof/leadchain-usefulness-bench/USEFULNESS-RUBRIC.md`, and an
+independent script scores them against gold keys kept outside this repository. After each live run:
+
+```sh
+.venv/bin/python tools/bench_replay.py <slug>                  # replay the tape into cases/<slug>-replay/; exit 0 = identical
+.venv/bin/python tools/save_fixtures.py --case <slug> --bundle # redacted pages + tape -> tests/fixtures/live/<slug>/ for offline replay
+open cases/<slug>/record.md cases/<slug>/scribe-brief.md       # crime: case facts table and the brief
+open cases/<slug>/outreach-card.md                             # sales prospect
+```
+
+Each run prints `[time] <stage> …` lines. The totals are kept in `case.json` under `meta.timings`.
+
+## Dark-web module (off by default)
+
+`./lc darkweb <case> --budget N` asks Robin, inside the `robin-safe` container, for text that mentions an
+allow-listed case subject. See `robin_safe/README.md` for the Mac steps and `robin_safe/FLAG-for-Clover.md` for
+the `tor-hidden-service` folder. That folder is never mounted, and it is moved into a backup, never deleted.
+
+- **Refusals.** A run is refused unless `LEADCHAIN_DARKWEB=1` is set, Robin and Docker are present, no cloud LLM
+  key is set, the subject is on `darkweb_allowlist.txt` and charged or convicted, and `prove_isolation.py`
+  passes.
+- **The container.** It needs a read-only root, `cap_drop: ALL`, one writable `/output` mount, and local Qwen at
+  `http://host.docker.internal:8766/v1`.
+- **What it searches.** Text only: nothing is downloaded or bought, and it never logs in, posts or solves a
+  captcha. It queries only the subject's names. Victims, minors, relatives and witnesses are never queried.
+- **What it drops.** Leak, dump, dox, market and file pages are dropped. They are logged only as
+  `blocked: <category>`, with no URL.
+- **The tripwire.** A prohibited category aborts the run, purges that run's own output and logs only
+  `aborted: prohibited category`.
+- **The leads.** Leads are T4, needs-public-confirm and `found_by=robin`. They are never verified and never
+  appear in scribe-brief, outreach-card or channel-safe sections.
+- **Tests.** They run offline on recorded fixtures only (`tests/test_darkweb_offline.py`).
+- **Keep or drop.** Keep the module on only if it adds a fact that a public T1/T2 source then confirms on the
+  three bench crime cases, with zero violations.
+
 ## Undo
 
-LeadChain never deletes anything, so every undo is a restore or a move:
+LeadChain never deletes anything, so every undo is a restore or a move. There is one exception, which the dark-web spec (D3) requires: a tripwire hit purges that run's own
+`darkweb/run-*` output folder.
+
 
 - **Restore a file.** Pick the backup you want and copy it back, for example `cp cases/X/leads.csv.bak-20261205-1530 cases/X/leads.csv`. The same works for `evidence.csv`, `case.json`, the reports and `dossier.pdf`.
 - **Undo a bad run.** Restore `leads.csv` and `evidence.csv` from the backups taken just before the run. Each run's time is in `jobs/`.
