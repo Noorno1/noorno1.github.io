@@ -12,6 +12,7 @@
   },
   "allowed_fact_events": ["arrest", "charge", "plea", "conviction", "sentence"],
   "guilty_plea_date": "2018-11-06",
+  "sentence_terms": ["48 years", "12 years for each", "total sentence", "84 years"],
   "key_facts": [
     {"id": "arrest", "label": "Arrested 15 Aug 2018", "all": ["arrest"], "any": ["August 15, 2018", "Aug. 15, 2018", "2018-08-15", "15 August 2018"]},
     {"id": "fired", "label": "Fired by Anadarko the same day", "all": ["Anadarko"], "any": ["fired", "terminated", "dismissed"]},

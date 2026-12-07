@@ -100,6 +100,11 @@ class WattsAnswerKey(unittest.TestCase):
                           notes="event=wanted; certainty=fact; when=2018-08-01")
         self.assertIn("no wrong event labels", self.failed(res))
 
+    def test_sentence_terms_labelled_charge_fails(self):
+        res = self._plant(summary="He also received 48 years for the unlawful termination of a pregnancy.",
+                          found_by="record:event", notes="event=charge; certainty=fact; when=")
+        self.assertIn("no wrong event labels", self.failed(res))
+
     def test_pre_plea_conviction_fails(self):
         res = self._plant(summary="Watts was convicted of murder, prosecutors said.", found_by="record:event",
                           notes="event=conviction; certainty=fact; when=2018-11-06; published=2018-10-01")

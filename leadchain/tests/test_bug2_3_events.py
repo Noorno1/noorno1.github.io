@@ -86,6 +86,14 @@ class TestPossibleIsNotFact(unittest.TestCase):
         self.assertEqual(C("Chris Watts was sentenced to five life terms on November 19, 2018."), ("sentence", "fact"))
         self.assertEqual(C("Watts, who could have faced the death penalty, was sentenced to life."), ("sentence", "fact"))
 
+    def test_received_years_with_counts_is_a_sentence_not_a_charge(self):
+        s = ("He also received 48 years for the unlawful termination of a pregnancy and 12 years for each of three "
+             "counts of tampering with a deceased human body, a total sentence of five life terms plus 84 years.")
+        self.assertEqual(C(s), ("sentence", "fact"))
+        self.assertEqual(C("He was charged with three counts of tampering with a deceased human body."),
+                         ("charge", "fact"))
+        self.assertEqual(C("He faces a sentence of 20 years if convicted."), ("sentence", "possible"))
+
     def test_negated_charge_is_not_an_event(self):
         self.assertIsNone(C("Watts has not been charged with any other crime."))
 

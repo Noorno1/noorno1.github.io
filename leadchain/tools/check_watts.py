@@ -108,6 +108,9 @@ def evaluate(c, key: dict, pdf_text: str | None = None) -> dict:
         ev, cert = kv.get("event"), kv.get("certainty", "fact")
         if cert != "fact":
             continue
+        if ev != "sentence" and any(x.lower() in l.summary.lower() for x in key.get("sentence_terms", [])):
+            flag(l, f"wrong label: '{ev}' for a sentence term (the key's sentence terms are a sentence)")
+            continue
         if ev not in key["allowed_fact_events"]:
             flag(l, f"wrong label: '{ev}' (the answer key has no {ev} event)")
             continue

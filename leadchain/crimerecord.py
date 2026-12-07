@@ -43,7 +43,8 @@ from tiers import is_aggregator, registered_domain, tier_of
 # sentence being handed down. Most specific first.
 EVENTS = OrderedDict([
     ("sentence", r"(?<!be )\bsentenced\b|\bwas given (?:a )?(?:life|\d+)|\b(?:is|was|are|were|been|now) serving\b[^.;]{0,40}?\b(?:life|years?|sentences?|terms?)\b|"
-                 r"\b(?:received|handed|imposed)\b[^.;]{0,40}?\b(?:life (?:sentences?|terms?|in prison|without)|years? in prison|death sentence)|"
+                 r"\b(?:received|handed|imposed|given)\b[^.;]{0,40}?\b(?:life (?:sentences?|terms?|in prison|without)|\d+ years?\b|years? in prison|death sentence)|"
+                 r"\b(?:total|combined|aggregate) sentence of\b|\bsentences? of (?:life|\d+ years?)\b|"
                  r"\bverurteilt zu|\bcondamné à|\bcondenado a"),
     ("conviction", r"\b(?:convicted|found guilty|guilty verdict|jury found (?:him|her) guilty|schuldig gesprochen|reconnu coupable|declarado culpable)\b"),
     ("acquittal", r"\b(?:acquitted|found not guilty|not guilty verdict|charges (?:were )?(?:dropped|dismissed)|case was dismissed|freigesprochen|acquitté|absuelto)\b"),
