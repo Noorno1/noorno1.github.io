@@ -166,13 +166,16 @@ Every link in the PDF is clickable, and lead IDs match leads.csv and the graph. 
   - Company registers: OpenCorporates and Companies House (with a free key), and France and Norway (open APIs).
   - **intl.py**: for 42 countries, court and company-register portals that forbid automation are listed as "check by hand" links.
 - **identity.py**: is a source about this person or a namesake?
-  - **Matched** means the source has the full name plus at least one of these: a date of birth (any common format) or birth year; an age that fits the date of birth at the source's date (±1); a location (city, county or state, never the country alone); or a known case number (`--case-number`).
-  - An age without a date can only rule a source out. Age alone does not match when the source places the person in a different state.
-  - **Name-only** sources get the status `namesake?`. They are never verified, even from a T1 source, and are listed under "Possible namesakes (not this person)". **Contradicting** sources (another date of birth, an impossible age, another middle initial) are `dead`.
+  - **Matched** means the source has the full name plus **two strong anchors** that agree. Anchors are: an exact date of birth (any common format); an exact age at the source's date; the case's city, county or court; a case number (`2018CR2003` and `18CR2003` are the same); the judge; the custody facility; the known sentence; the employer. A birth year, an approximate age (±1) or the same state alone are weak and never count.
+  - **One anchor or none** gives `namesake?` (possible namesake). These sources are never verified, even from a T1 source, and are listed under "Possible namesakes (not this person)".
+  - **A contradiction rejects the source**: another date of birth or middle initial, an impossible age, placement in another state, federal custody (BOP) when the subject is in state prison, or a release when the sentence is life. Rejected sources get the status `not-subject`. They are kept, and listed under "Namesakes – not the subject (rejected)" with the reason.
+  - Case facts (case number, judge, court, facility, custody state, sentence) are learned from matched pages. They can also be given up front with `--court`, `--judge`, `--facility`, `--custody state|federal|county`, `--custody-state WI` and `--sentence` on `new-case` and `lookup`.
 - **discover.py**: discovery for known cases that does not depend on a search engine.
   - **Wikipedia.** Articles are found by title (robots.txt blocks the search API), including the case name, with disambiguation pages followed. An article is kept only when it is identity-matched. Its cited references are fetched, and its Wikidata item is taken from the matched article only.
   - **News when DuckDuckGo answers with its 202 bot challenge.** GDELT (from 2017), Google News RSS for name plus location, and the Wayback CDX index of national and in-state news sites.
   - **US states.** Department of corrections, state courts and VINELink, as check-by-hand links.
+  - **Custody and docket.** A state DOC locator lookup in the custody state and a court-docket step must both run before a case is called complete.
+  - **Blocked is not dead.** HTTP 401/402/403/406/429/451 is "blocked/paywalled – retry": one retry with a browser-like User-Agent, then archive.org, and the lead stays open. Only 404 and 410 mean `dead`.
   - **Rate limits.** Rate-limited sources (429, 403 or 202 from known hosts) back off exponentially and honour `Retry-After`. A source that keeps refusing is skipped for the run and listed as "Sources unavailable during this run".
 - **crimerecord.py**: the criminal-record lookup. It starts from the identity-matched Wikipedia article and its sources, and uses identity.py for every page.
   - It searches court and government sites, then news, for the name with record words (arrested, charged, convicted, sentenced, mugshot, booking), in the subject's country.
@@ -236,7 +239,9 @@ Every link in the PDF is clickable, and lead IDs match leads.csv and the graph. 
   - Crime profile: a lead found by name search also needs an identity-matched source (see identity.py). Name-only sources are `namesake?`.
   - Accounts also need a second signal.
   - T4 leads are always `needs-public-confirm`.
-  - Record events about possible namesakes are never reported as facts.
+  - Record events about possible namesakes are never reported as facts, and neither are possible or future events ("could face", "if convicted", or a conviction published before the plea).
+  - A claim is also verified, as Tier 2, when two or more independent T1/T2 domains state it and at least one of them is identity-matched ("verified by agreement"). Accounts are never verified this way.
+- **Redaction scan.** Names of minors, the victims' relatives and private witnesses are found from context and stored only as hashes. They are removed from every output: report, record sheet, graph, CSVs, Obsidian note, PDF text and the Qwen summary. A final scan exits with code 3 if any name survives.
 - **Politeness.** robots.txt is respected, each host is rate-limited, and every request is logged to `raw/requests.log`.
 - **Files.**
   - A file is backed up as `name.bak-YYYYMMDD-HHMM` before it is changed. That includes dossier.pdf.
@@ -261,9 +266,12 @@ cd ~/HermesOps/crime-research/leadchain
 .venv/bin/python -m unittest discover -s tests          # offline tests, including a simulated Watts lookup
 ./lc lookup --name "Christopher Watts" --alias "Chris Watts" --alias "Christopher Lee Watts" \
     --dob 1985-05-16 --location "Frederick, Colorado"    # add --no-llm to skip Qwen
-.venv/bin/python tools/check_watts.py christopher-watts-record   # PASS/FAIL per criterion
+.venv/bin/python tools/check_watts.py christopher-watts-record   # PASS/FAIL against tests/fixtures/watts_answer_key.json
+.venv/bin/python tools/watts_offline_rerun.py                    # offline simulation -> WATTS-RERUN.md
 open cases/christopher-watts-record/dossier.pdf
 ```
+
+`check_watts.py` fails on a wrong-person record (such as BOP 77281-510), an unlabelled namesake, a wrong event label or date, a missing key fact, a skipped DOC or docket step, fewer than 95% of verified leads correct, or a redaction leak. `--structure-only` runs only the structural checks. See `CHANGELOG.md`.
 
 ## Undo
 
