@@ -391,7 +391,7 @@ the `tor-hidden-service` folder. That folder is never mounted, and it is moved i
 ## Undo
 
 LeadChain never deletes anything, so every undo is a restore or a move. There is one exception, which the dark-web spec (D3) requires: a tripwire hit purges that run's own
-`darkweb/run-*` output folder.
+output folder (`<robin>/output/leadchain-<slug>-<run id>/`).
 
 
 - **Restore a file.** Pick the backup you want and copy it back, for example `cp cases/X/leads.csv.bak-20261205-1530 cases/X/leads.csv`. The same works for `evidence.csv`, `case.json`, the reports and `dossier.pdf`.

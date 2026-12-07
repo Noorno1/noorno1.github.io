@@ -426,12 +426,12 @@ def cmd_darkweb(a):
     """Section D: dark-web TEXT leads via the robin-safe container. Off unless darkweb.enabled AND Robin is present;
     refused when isolation is not proven, a cloud LLM key is set, or the subject is not allow-listed."""
     import darkweb
-    c = _case(a)
     try:
-        res = darkweb.run(c, budget=a.budget)
-    except GuardrailError as e:
-        print(f"darkweb: not run: {e}", file=sys.stderr)
+        c = _case(a)
+    except FileNotFoundError as e:
+        print(f"darkweb: {e}", file=sys.stderr)
         sys.exit(2)
+    res = darkweb.run(c, budget=a.budget)  # a refusal is a GuardrailError: "REFUSED (guardrail): ...", exit 3
     print(json.dumps(res, indent=2))
     print(f"leads: {c.dir / 'darkweb' / 'leads.jsonl'} (T4, needs-public-confirm, never verified); "
           f"log: {c.dir / 'darkweb' / 'query-log.jsonl'}")

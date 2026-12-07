@@ -18,11 +18,11 @@ trafilatura is switched off, so the built-in extractor alone has to carry the ru
 
 | | Live review (round 2) | Live retest 3 (previous code) | Previous code, simulated | This code, simulated |
 |---|---|---|---|---|
-| Verified leads | 48 | 0 | 0 | 57 |
-| Verified leads matching the answer key | 36 (75%) | 0 | 0 | 57 (100%) |
+| Verified leads | 48 | 0 | 0 | 53 |
+| Verified leads matching the answer key | 36 (75%) | 0 | 0 | 53 (100%) |
 | Wrong (including wrong person) | 11 | 0 | 0 | 0 |
 | Wrong-person records verified | 1 (BOP 77281-510) | 0 | 0 | 0 |
-| Saved HTML pages that gave text (≥ 400 chars) | – | NZ Herald 0, CBS 0, Denver7 22 chars | 1 of 12 | 12 of 12 |
+| Saved HTML pages that gave text (≥ 400 chars) | – | NZ Herald 0, CBS 0, Denver7 22 chars | 1 of 12 | 13 of 13 |
 | Total leads | 129 | – | 41 | 84 |
 | check_watts | passed wrongly | – | FAIL (key facts missing) | PASS |
 
@@ -30,7 +30,7 @@ trafilatura is switched off, so the built-in extractor alone has to carry the ru
 simulated network is smaller than the live web, so totals are not comparable with the live runs; the
 share of verified leads that are correct, and whether the run verifies at all, are what matter.
 
-Leads by status: dead 1, namesake? 2, not-subject 1, open 23, verified 57.
+Leads by status: dead 1, namesake? 4, not-subject 6, open 20, verified 53.
 
 ## Answer-key checks
 
@@ -38,50 +38,58 @@ Leads by status: dead 1, namesake? 2, not-subject 1, open 23, verified 57.
 |---|---|---|
 | verified leads that are neither identity-matched nor verified by agreement | PASS | 0: |
 | Weld County case material verified | PASS | 15 lead(s) |
-| 2018 news (T2) verified | PASS | 39 lead(s) |
-| Wikipedia article verified | PASS | https://en.wikipedia.org/wiki/Chris_Watts, https://en.wikipedia.org/wiki/Chris_Watts, https://en.wikipedia.org/wiki/Chris_Watts |
+| 2018 news (T2) verified | PASS | 34 lead(s) |
+| Wikipedia article verified | PASS | https://en.wikipedia.org/wiki/Chris_Watts, https://en.wikipedia.org/wiki/Chris_Watts, https://en.wikipedia.org/wiki/Chris_Watts, https://en… |
 | report lists 'Possible namesakes (not this person)' | PASS |  |
 | report lists 'Namesakes – not the subject (rejected)' | PASS |  |
 | record sheet lists 'Possible namesakes (not this person)' | PASS |  |
 | record sheet lists 'Namesakes – not the subject (rejected)' | PASS |  |
-| report verified count = leads.csv | PASS | report 57 vs 57 |
+| report verified count = leads.csv | PASS | report 53 vs 53 |
 | no wrong-person record among verified leads | PASS | none |
 | known namesakes kept and labelled 'namesake – not the subject' | PASS | ok |
 | no wrong event labels | PASS | none |
+| no verified lead marked certainty=possible (only stated facts are verified) | PASS | none |
 | no navigation / related-stories text verified | PASS |  |
 | every key fact verified | PASS | all found |
 | court-docket and state DOC steps done (custody state searched) | PASS | ok |
-| at least 95% of verified leads correct | PASS | 57/57 = 100.0% |
+| at least 95% of verified leads correct | PASS | 53/53 = 100.0% |
 | redaction scan: no protected name in any output | PASS | 6 outputs, 11 names on the redact list |
 
 ## Key facts and the leads that verify them
 
 | Fact | Leads |
 |---|---|
-| Arrested 15 Aug 2018 | L0037, L0040, L0046, L0059, L0067, L0075, L0076 |
-| Fired by Anadarko the same day | L0037, L0046 |
-| Guilty plea 6 Nov 2018 | L0039, L0044, L0045, L0050, L0058, L0066, L0074 |
-| Sentenced 19 Nov 2018 | L0018, L0023, L0024, L0042, L0045, L0046, L0047, L0048 |
-| Five life terms without parole | L0018, L0042, L0047, L0048, L0052, L0057, L0065, L0073 |
-| Plus 48 years (unlawful termination of pregnancy) | L0018, L0047, L0064, L0072, L0081 |
-| Plus 12 years x3 (tampering with a body) | L0018, L0047, L0064, L0072, L0081 |
-| Date of birth 16 May 1985 | L0041, L0049, L0060, L0068, L0077 |
-| Judge Marcelo Kopcow | L0043, L0057, L0065, L0073 |
-| Case number 2018CR2003 | L0022, L0039, L0040, L0041 |
-| Custody: Dodge Correctional Institution, Waupun, WI | L0056, L0062, L0070, L0079 |
+| Arrested 15 Aug 2018 | L0039, L0044, L0057, L0065, L0072, L0073 |
+| Fired by Anadarko the same day | L0044 |
+| Guilty plea 6 Nov 2018 | L0017, L0038, L0042, L0043, L0048, L0056, L0064, L0071 |
+| Sentenced 19 Nov 2018 | L0018, L0023, L0024, L0040, L0043, L0044, L0045, L0050 |
+| Five life terms without parole | L0018, L0040, L0045, L0050, L0055, L0063, L0070 |
+| Plus 48 years (unlawful termination of pregnancy) | L0018 |
+| Plus 12 years x3 (tampering with a body) | L0018 |
+| Date of birth 16 May 1985 | L0019, L0046, L0058, L0066, L0074 |
+| Judge Marcelo Kopcow | L0017, L0041, L0055, L0063, L0070 |
+| Case number 2018CR2003 | L0017, L0022, L0038, L0039 |
+| Custody: Dodge Correctional Institution, Waupun, WI | L0037, L0054, L0060, L0068, L0076 |
 
 ## Namesakes: not the subject (rejected, kept, labelled)
 
 | Lead | Source | Reason |
 |---|---|---|
-| L0083 | Rejected record from bop.gov: namesake – not the subject (details wit… | federal custody (Bureau of Prisons), but the subject is held in state prison |
+| L0003 | Rejected record from courtlistener.com: namesake – not the subject (d… | placed in a different state (Ohio) |
+| L0004 | Rejected record from courtlistener.com: namesake – not the subject (d… | placed in a different state (Ohio) |
+| L0079 | Rejected record from thepeterboroughexaminer.com: namesake – not the … | reported at large, but the subject is serving life in prison |
+| L0080 | Rejected record from stcatharinesstandard.ca: namesake – not the subj… | reported at large, but the subject is serving life in prison |
+| L0081 | Rejected record from ottawasun.com: namesake – not the subject (detai… | local paper in Ottawa, Canada, nothing links the page to the subject |
+| L0082 | Rejected record from bop.gov: namesake – not the subject (details wit… | federal custody (Bureau of Prisons), but the subject is held in state prison |
 
 ## Possible namesakes (one anchor or none; not used as facts)
 
 | Lead | Source | Why it is not matched |
 |---|---|---|
-| L0003 | CourtListener opinion: United States v. Christopher Watts (District C… | full name, name only |
-| L0004 | CourtListener RECAP docket: United States v. Christopher Watts (Distr… | full name, name only |
+| L0029 | Cited in Wikipedia 'Watts family murders - Wikipedia': https://kdvr.c… | full name, name only, from the search title only, not fetched |
+| L0031 | Cited in Wikipedia 'Watts family murders - Wikipedia': https://heavy.… | full name, name only, from the search title only, not fetched |
+| L0032 | Cited in Wikipedia 'Watts family murders - Wikipedia': https://people… | full name, name only, from the search title only, not fetched |
+| L0078 | Christopher Watts arrested | full name, name only, from the search title only, not fetched |
 
 ## Redaction scan
 
@@ -96,7 +104,7 @@ Leads by status: dead 1, namesake? 2, not-subject 1, open 23, verified 57.
 - Recovered from archive.org: 1 lead(s).
 - Dead (404/410 only): nationalpost.com.
 - Verified because 2+ independent reputable sources agree (Tier 2): 0 lead(s).
-- Sources unavailable during the run: html.duckduckgo.com, people.com.
+- Sources unavailable during the run: html.duckduckgo.com, web.archive.org (CDX search), people.com.
 
 ## Verified leads
 
@@ -107,7 +115,9 @@ kept as context and is never counted as a fact.
 | Lead | Tier | Event | Summary |
 |---|---|---|---|
 | L0016 | T3 | wikipedia | Watts family murders - Wikipedia |
+| L0017 | T3 | plea | On November 6, 2018, Watts pleaded guilty to nine counts in Weld County District Court, case number 18CR2003,… |
 | L0018 | T3 | sentence | On November 19, 2018, Watts was sentenced to five life sentences without the possibility of parole, three con… |
+| L0019 | T3 | fact: dob | Christopher Lee Watts (born May 16, 1985) murdered his pregnant wife, [victim], and their daughters, [child],… |
 | L0022 | T1 | ref | Cited in Wikipedia 'Watts family murders - Wikipedia': https://www.weldgov.com/files/sharedassets/public/da/2… |
 | L0023 | T2 | ref | Cited in Wikipedia 'Watts family murders - Wikipedia': https://www.cnn.com/2018/11/19/us/chris-watts-sentenci… |
 | L0024 | T2 | ref | Cited in Wikipedia 'Watts family murders - Wikipedia': https://www.nytimes.com/2018/11/19/us/chris-watts-sent… |
@@ -119,50 +129,44 @@ kept as context and is never counted as a fact.
 | L0034 | T2 | ref | Cited in Wikipedia 'Watts family murders - Wikipedia': https://www.nzherald.co.nz/world/chris-watts-the-insid… |
 | L0035 | T2 | ref | Cited in Wikipedia 'Watts family murders - Wikipedia': https://www.thedenverchannel.com/news/local-news/chris… |
 | L0036 | T2 | ref | Cited in Wikipedia 'Watts family murders - Wikipedia': https://www.news24.com/news24/world/news/watch-chris-w… |
-| L0037 | T3 | arrest | He was arrested on August 15, 2018, and Anadarko Petroleum fired him the same day. |
-| L0039 | T1 | plea | Christopher Watts pleaded guilty on November 6, 2018 to nine counts, including three counts of first-degree m… |
-| L0040 | T1 | arrest | Christopher Watts was arrested on August 15, 2018 by the Frederick Police Department. |
-| L0041 | T1 | fact: case_numbers | District Court, Weld County, Colorado. Case Number 2018CR2003. The People of the State of Colorado v. Christo… |
-| L0042 | T2 | sentence | Chris Watts, 33, of Frederick, Colorado, was sentenced on November 19, 2018 to five life sentences without th… |
-| L0043 | T2 | wikipedia-ref | Weld County District Judge Marcelo Kopcow imposed the sentence on Watts on November 19, 2018. |
-| L0044 | T2 | plea | Watts pleaded guilty on November 6, 2018 to avoid the death penalty. |
-| L0045 | T2 | sentence | Christopher Watts, 33, who pleaded guilty on November 6, 2018 to killing his family, was sentenced on Novembe… |
-| L0046 | T2 | arrest | Anadarko Petroleum fired Watts on August 15, 2018, the day he was arrested. |
-| L0047 | T2 | sentence | He also received 48 years for the unlawful termination of a pregnancy and 12 years for each of three counts o… |
-| L0048 | T2 | sentence | (AP) — Chris Watts, 33, was sentenced on Nov. 19, 2018 in Weld County to five life sentences without parole. |
-| L0049 | T2 | wikipedia-ref | Christopher Watts was born May 16, 1985, in Spring Lake, North Carolina, and later moved to Frederick. |
-| L0050 | T2 | plea | Chris Watts, 33, of Frederick pleaded guilty on November 6, 2018 and is expected to be sentenced to life with… |
-| L0051 | T2 | *possible sentence* | Watts could face a life sentence on each count, prosecutors said. |
-| L0052 | T2 | sentence | Chris Watts, 33, of Frederick, was sentenced on November 19, 2018 in Weld County District Court to five life … |
-| L0053 | T2 | wikipedia-ref | Chris Watts, 33, of Frederick, Colorado, made a tearful plea for the safe return of his family in a TV interv… |
-| L0054 | T2 | *possible sentence* | If convicted, Chris Watts could face life in prison or the death penalty. |
-| L0055 | T2 | *possible conviction* | Chris Watts has already been convicted in the eyes of many people in Frederick, residents said. |
-| L0056 | T2 | wikipedia-ref | Chris Watts, 33, of Frederick, was moved on December 5, 2018 to Dodge Correctional Institution in Waupun, Wis… |
-| L0057 | T2 | sentence | On November 19, 2018, Weld County District Judge Marcelo Kopcow sentenced Watts to five life sentences withou… |
-| L0058 | T2 | plea | On November 6, 2018, Watts pleaded guilty to all nine counts in Weld County District Court under an agreement… |
-| L0059 | T2 | arrest | Christopher Watts, 33, of Frederick, Colorado, was arrested on August 15, 2018, two days after his pregnant w… |
-| L0060 | T2 | wikipedia-ref | Court records show that Christopher Lee Watts was born on May 16, 1985, and grew up in Spring Lake, North Car… |
-| L0061 | T2 | wikipedia-ref | Investigators from the Frederick Police Department, the Colorado Bureau of Investigation and the FBI searched… |
-| L0062 | T2 | wikipedia-ref | In December 2018, Watts was moved out of Colorado for his safety and is now held at Dodge Correctional Instit… |
-| L0063 | T2 | charge | Watts was charged with nine counts, including three counts of first-degree murder, one count of unlawful term… |
-| L0064 | T2 | sentence | He also received 48 years for the unlawful termination of a pregnancy and 12 years for each of the three coun… |
-| L0065 | T2 | sentence | On November 19, 2018, Weld County District Judge Marcelo Kopcow sentenced Watts to five life sentences withou… |
-| L0066 | T2 | plea | On November 6, 2018, Watts pleaded guilty to all nine counts in Weld County District Court under an agreement… |
-| L0067 | T2 | arrest | Christopher Watts, 33, of Frederick, Colorado, was arrested on August 15, 2018, two days after his pregnant w… |
-| L0068 | T2 | wikipedia-ref | Court records show that Christopher Lee Watts was born on May 16, 1985, and grew up in Spring Lake, North Car… |
-| L0069 | T2 | wikipedia-ref | Investigators from the Frederick Police Department, the Colorado Bureau of Investigation and the FBI searched… |
-| L0070 | T2 | wikipedia-ref | In December 2018, Watts was moved out of Colorado for his safety and is now held at Dodge Correctional Instit… |
-| L0071 | T2 | charge | Watts was charged with nine counts, including three counts of first-degree murder, one count of unlawful term… |
-| L0072 | T2 | sentence | He also received 48 years for the unlawful termination of a pregnancy and 12 years for each of the three coun… |
-| L0073 | T2 | sentence | On November 19, 2018, Weld County District Judge Marcelo Kopcow sentenced Watts to five life sentences withou… |
-| L0074 | T2 | plea | On November 6, 2018, Watts pleaded guilty to all nine counts in Weld County District Court under an agreement… |
-| L0075 | T2 | arrest | #ChrisWatts Chris Watts made an emotional plea on television in Frederick, Colorado, asking for the safe retu… |
-| L0076 | T2 | arrest | Christopher Watts, 33, of Frederick, Colorado, was arrested on August 15, 2018, two days after his pregnant w… |
-| L0077 | T2 | wikipedia-ref | Court records show that Christopher Lee Watts was born on May 16, 1985, and grew up in Spring Lake, North Car… |
-| L0078 | T2 | wikipedia-ref | Investigators from the Frederick Police Department, the Colorado Bureau of Investigation and the FBI searched… |
-| L0079 | T2 | wikipedia-ref | In December 2018, Watts was moved out of Colorado for his safety and is now held at Dodge Correctional Instit… |
-| L0080 | T2 | charge | Watts was charged with nine counts, including three counts of first-degree murder, one count of unlawful term… |
-| L0081 | T2 | sentence | He also received 48 years for the unlawful termination of a pregnancy and 12 years for each of the three coun… |
+| L0037 | T3 | fact: custody_state | On December 5, 2018, he was moved to Dodge Correctional Institution in Waupun, Wisconsin. [victim]'s father, … |
+| L0038 | T1 | plea | Christopher Watts pleaded guilty on November 6, 2018 to nine counts, including three counts of first-degree m… |
+| L0039 | T1 | arrest | Christopher Watts was arrested on August 15, 2018 by the Frederick Police Department. |
+| L0040 | T2 | sentence | Chris Watts, 33, of Frederick, Colorado, was sentenced on November 19, 2018 to five life sentences without th… |
+| L0041 | T2 | wikipedia-ref | Weld County District Judge Marcelo Kopcow imposed the sentence on Watts on November 19, 2018. |
+| L0042 | T2 | plea | Watts pleaded guilty on November 6, 2018 to avoid the death penalty. |
+| L0043 | T2 | sentence | Christopher Watts, 33, who pleaded guilty on November 6, 2018 to killing his family, was sentenced on Novembe… |
+| L0044 | T2 | arrest | Anadarko Petroleum fired Watts on August 15, 2018, the day he was arrested. |
+| L0045 | T2 | sentence | (AP) — Chris Watts, 33, was sentenced on Nov. 19, 2018 in Weld County to five life sentences without parole. |
+| L0046 | T2 | wikipedia-ref | Christopher Watts was born May 16, 1985, in Spring Lake, North Carolina, and later moved to Frederick. |
+| L0047 | T2 | wikipedia-ref | The victims, Watts and her two daughters, were found on an oil site; her husband, Watts, led police there. |
+| L0048 | T2 | plea | Chris Watts, 33, of Frederick pleaded guilty on November 6, 2018 and is expected to be sentenced to life with… |
+| L0050 | T2 | sentence | Chris Watts, 33, of Frederick, was sentenced on November 19, 2018 in Weld County District Court to five life … |
+| L0051 | T2 | wikipedia-ref | Chris Watts, 33, of Frederick, Colorado, made a tearful plea for the safe return of his family in a TV interv… |
+| L0054 | T2 | wikipedia-ref | Chris Watts, 33, of Frederick, was moved on December 5, 2018 to Dodge Correctional Institution in Waupun, Wis… |
+| L0055 | T2 | sentence | On November 19, 2018, Weld County District Judge Marcelo Kopcow sentenced Watts to five life sentences withou… |
+| L0056 | T2 | plea | On November 6, 2018, Watts pleaded guilty to all nine counts in Weld County District Court under an agreement… |
+| L0057 | T2 | arrest | Christopher Watts, 33, of Frederick, Colorado, was arrested on August 15, 2018, two days after his pregnant w… |
+| L0058 | T2 | wikipedia-ref | Court records show that Christopher Lee Watts was born on May 16, 1985, and grew up in Spring Lake, North Car… |
+| L0059 | T2 | fact: agencies | Investigators from the Frederick Police Department, the Colorado Bureau of Investigation and the FBI searched… |
+| L0060 | T2 | wikipedia-ref | In December 2018, Watts was moved out of Colorado for his safety and is now held at Dodge Correctional Instit… |
+| L0061 | T2 | charge | Watts was charged with nine counts, including three counts of first-degree murder, one count of unlawful term… |
+| L0062 | T2 | fact: prosecutors | District Attorney Michael Rourke said the agreement was reached with the support of the victims' family, who … |
+| L0063 | T2 | sentence | On November 19, 2018, Weld County District Judge Marcelo Kopcow sentenced Watts to five life sentences withou… |
+| L0064 | T2 | plea | On November 6, 2018, Watts pleaded guilty to all nine counts in Weld County District Court under an agreement… |
+| L0065 | T2 | arrest | Christopher Watts, 33, of Frederick, Colorado, was arrested on August 15, 2018, two days after his pregnant w… |
+| L0066 | T2 | wikipedia-ref | Court records show that Christopher Lee Watts was born on May 16, 1985, and grew up in Spring Lake, North Car… |
+| L0067 | T2 | wikipedia-ref | Investigators from the Frederick Police Department, the Colorado Bureau of Investigation and the FBI searched… |
+| L0068 | T2 | wikipedia-ref | In December 2018, Watts was moved out of Colorado for his safety and is now held at Dodge Correctional Instit… |
+| L0069 | T2 | charge | Watts was charged with nine counts, including three counts of first-degree murder, one count of unlawful term… |
+| L0070 | T2 | sentence | On November 19, 2018, Weld County District Judge Marcelo Kopcow sentenced Watts to five life sentences withou… |
+| L0071 | T2 | plea | On November 6, 2018, Watts pleaded guilty to all nine counts in Weld County District Court under an agreement… |
+| L0072 | T2 | arrest | Chris Watts made an emotional plea on television in Frederick, Colorado, asking for the safe return of his pr… |
+| L0073 | T2 | arrest | Christopher Watts, 33, of Frederick, Colorado, was arrested on August 15, 2018, two days after his pregnant w… |
+| L0074 | T2 | wikipedia-ref | Court records show that Christopher Lee Watts was born on May 16, 1985, and grew up in Spring Lake, North Car… |
+| L0075 | T2 | wikipedia-ref | Investigators from the Frederick Police Department, the Colorado Bureau of Investigation and the FBI searched… |
+| L0076 | T2 | wikipedia-ref | In December 2018, Watts was moved out of Colorado for his safety and is now held at Dodge Correctional Instit… |
+| L0077 | T2 | charge | Watts was charged with nine counts, including three counts of first-degree murder, one count of unlawful term… |
 
 ## Live rerun on the Mac
 
