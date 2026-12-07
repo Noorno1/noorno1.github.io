@@ -109,8 +109,8 @@ def google_news_rss(f: Fetcher, query: str, cc: str = "US", lang: str = "en", li
 
 
 # national outlets, plus a few regional ones per US state, searched in the Wayback Machine's index
-NEWS_DOMAINS = ["apnews.com", "nbcnews.com", "cbsnews.com", "abcnews.go.com", "cnn.com", "nytimes.com",
-                "washingtonpost.com", "usatoday.com", "foxnews.com", "people.com"]
+NEWS_DOMAINS = ["apnews.com", "cnn.com", "nytimes.com", "nbcnews.com", "cbsnews.com", "abcnews.go.com",
+                "washingtonpost.com", "usatoday.com", "reuters.com", "foxnews.com", "people.com"]
 STATE_NEWS = {
     "CO": ["denverpost.com", "9news.com", "kdvr.com", "thedenverchannel.com", "greeleytribune.com", "coloradoan.com",
            "cpr.org", "dailycamera.com"],
@@ -133,16 +133,21 @@ def wayback_news(f: Fetcher, slugs: list[str], domains: list[str], per_domain: i
     rx = "|".join(re.escape(s) for s in slugs if s)
     if not rx:
         return []
-    for dom in domains:
+    # case-outcome articles first (a busy story has hundreds of URLs: the sentencing piece can be past the limit)
+    passes = [f"original:.*({rx}).*(sentenc|plead|pleads|guilty|convict|verdict).*", f"original:.*({rx}).*"]
+    jobs = [(dom, flt) for dom in domains for flt in passes]
+    for dom, flt in jobs:
         if f.cooling("web.archive.org"):
             break
         r = f.get("https://web.archive.org/cdx/search/cdx",
                   params={"url": dom, "matchType": "domain", "output": "json", "fl": "timestamp,original,statuscode",
-                          "filter": [f"original:.*({rx}).*", "statuscode:200"], "collapse": "urlkey",
+                          "filter": [flt, "statuscode:200"], "collapse": "urlkey",
                           "limit": str(per_domain)}, store=False, purpose=f"wayback cdx news {dom}")
         if r.status >= 400 or not r.body.strip().startswith(b"["):
             continue
         rows = r.json()
+        if not rows:
+            continue
         for row in rows[1:]:
             d = dict(zip(rows[0], row))
             u = re.sub(r":80/", "/", d["original"]).replace("http://", "https://", 1)
@@ -186,10 +191,12 @@ def news_fallback(f: Fetcher, names: list[str], location: str = "", state: str |
         for a in gdelt_articles(f, q, limit=50, start=gdelt_start):
             add(a, "gdelt")
     loc = (location or "").split(",")[0].strip()
-    for q in dict.fromkeys([f'"{name}" {loc}'.strip(), f'"{name}"'] + [f'"{n}"' for n in names[1:3]]):
+    for q in dict.fromkeys([f'"{name}" sentenced', f'"{name}" pleaded guilty', f'"{name}" {loc}'.strip(), f'"{name}"']
+                           + [f'"{n}" sentenced' for n in names[1:3]] + [f'"{n}"' for n in names[1:3]]):
         for it in google_news_rss(f, q, cc=cc or "US"):
             add(it, "google-news")
-    domains = (STATE_NEWS.get(state or "", []) + NEWS_DOMAINS)[:14]
+    # every national outlet and every in-state outlet (no cap: CNN, NYT, AP and the local paper were missed before)
+    domains = list(dict.fromkeys(STATE_NEWS.get(state or "", []) + NEWS_DOMAINS))
     for h in wayback_news(f, name_slugs(names), domains):
         add(h, "wayback")
     return hits[:limit]

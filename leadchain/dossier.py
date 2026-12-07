@@ -35,6 +35,7 @@ from reportlab.platypus.tableofcontents import TableOfContents
 import intl
 from report import _chain, _date_of, _strong, is_fact
 from store import now_iso
+from identity import rejection_reason
 from tiers import is_aggregator, registered_domain
 
 # ---------------------------------------------------------------- palette (matches graph.html)
@@ -52,10 +53,11 @@ TIER = {"T1": colors.HexColor("#1E7B5A"), "T2": colors.HexColor("#2C5BC7"), "T3"
         "T4": colors.HexColor("#B3261E")}
 STATUS = {"verified": colors.HexColor("#1E7B5A"), "open": colors.HexColor("#2C5BC7"),
           "expanding": colors.HexColor("#C98A12"), "needs-public-confirm": colors.HexColor("#B3261E"),
-          "dead": colors.HexColor("#9AA1AA"), "namesake?": colors.HexColor("#8A5A9E")}
+          "dead": colors.HexColor("#9AA1AA"), "namesake?": colors.HexColor("#8A5A9E"),
+          "not-subject": colors.HexColor("#5B3A6B")}
 STATUS_LABEL = {"verified": "Verified", "open": "Open", "expanding": "Expanding",
                 "needs-public-confirm": "Needs public confirmation", "dead": "Dead end",
-                "namesake?": "Possible namesake"}
+                "namesake?": "Possible namesake", "not-subject": "Namesake – not the subject"}
 TIER_LABEL = {"T1": "Court or government record", "T2": "Established news", "T3": "Other open source",
               "T4": "Forum, aggregator or dark web"}
 PROFILE_LABEL = {"crime": "True-crime research", "sales-prospect": "Sales prospect", "client-research": "Client research"}
@@ -676,7 +678,7 @@ class Dossier:
         return f"{t(l.source_tier)} · {link(url, dom) if url else t(dom)} · lead {t(l.lead_id)}"
 
     def status_bar(self) -> Drawing:
-        order = ["verified", "open", "expanding", "needs-public-confirm", "namesake?", "dead"]
+        order = ["verified", "open", "expanding", "needs-public-confirm", "namesake?", "not-subject", "dead"]
         total = max(1, len(self.leads))
         d = Drawing(self._fw, 40)
         x = 0
@@ -717,8 +719,12 @@ class Dossier:
                         ("open", "Found but not yet confirmed. Do not rely on it."),
                         ("expanding", "Being followed up."),
                         ("needs-public-confirm", "Forum, aggregator or dark-web item. Confirm with a public source first."),
-                        ("namesake?", "Same name, but no second identifier (date of birth, age, location or case "
-                                      "number) agrees. Not this person; never counted."),
+                        ("namesake?", "Same name, but fewer than two strong anchors (exact date of birth, exact "
+                                      "age, the case's jurisdiction, case number, facility, sentence) agree. "
+                                      "A possible namesake; never counted."),
+                        ("not-subject", "Same name, but a hard contradiction (another date of birth or state, "
+                                        "federal vs state custody, released vs life sentence) shows a different "
+                                        "person. Kept with the reason; never counted."),
                         ("dead", "Checked and ruled out (for example a contradicting date of birth).")):
             rows.append([self.status_cell(s), mtxt])
         out.append(self.table(rows, [28, 72]))
@@ -739,7 +745,8 @@ class Dossier:
         lede = (f"{t(s['name'])} is the subject of this {t(kind)} file. LeadChain recorded "
                 f"{plural(len(self.leads), 'lead')} from {plural(len(self.sources), 'saved source')}. "
                 f"Verified: {len(verified)}. Still open: {n_open}. Waiting on public confirmation: {n_conf}. "
-                f"Possible namesakes set aside: {len(self.by_status['namesake?'])}.")
+                f"Possible namesakes set aside: {len(self.by_status['namesake?'])}. "
+                f"Namesakes rejected as not the subject: {len(self.by_status['not-subject'])}.")
         out.append(Paragraph(lede, self.S["lede"]))
         if self.record:
             col = STAMP if "Convicted" in self.record["status"] else INK
@@ -961,7 +968,8 @@ class Dossier:
         out.append(self.h2("Accounts"))
         if acc:
             rows = [["Lead", "Account", "Found by", "Tier", "Status"]]
-            order = {"verified": 0, "open": 1, "expanding": 1, "needs-public-confirm": 2, "namesake?": 3, "dead": 4}
+            order = {"verified": 0, "open": 1, "expanding": 1, "needs-public-confirm": 2, "namesake?": 3,
+                     "not-subject": 4, "dead": 5}
             for l in sorted(acc, key=lambda x: (order.get(x.status, 9), x.lead_id)):
                 rows.append([l.lead_id, f"{t(l.summary)}<br/>{link(l.source_url)}", l.found_by, l.source_tier,
                              self.status_cell(l.status)])
@@ -1047,10 +1055,12 @@ class Dossier:
         out = self.h1(title, t(sub))
         if not items:
             return out + [self.empty("None.")]
-        rows = [["Lead", "Type", "Summary", "Tier", "Confidence" if status != "dead" else "Why ruled out"]]
+        ruled = status in ("dead", "not-subject")
+        rows = [["Lead", "Type", "Summary", "Tier", "Why ruled out" if ruled else "Confidence"]]
         items = sorted(items, key=lambda x: (-float(x.confidence), x.lead_id)) if status == "open" else items
         for l in items:
-            last = f"{float(l.confidence):.2f}" if status != "dead" else (l.notes.split("|")[-1].strip()[:160] or "—")
+            last = (f"{float(l.confidence):.2f}" if not ruled else
+                    (rejection_reason(l.notes) if status == "not-subject" else "") or l.notes.split("|")[-1].strip()[:160] or "—")
             rows.append([l.lead_id, l.type, f"{t(l.summary)}<br/>{link(l.source_url, registered_domain(l.source_url)) if l.source_url else ''}",
                          l.source_tier, last])
         out.append(self.table(rows, [9, 10, 56, 7, 18], tier_col=3))
@@ -1176,6 +1186,9 @@ class Dossier:
             st += self.status_section("namesake?", "Possible namesakes (not this person)",
                                       "Same name, but no date of birth, age, location or case number agrees. "
                                       "Never counted.")
+        st += self.status_section("not-subject", "Namesakes – not the subject",
+                                  "Same name, but a hard contradiction shows a different person. Kept with the "
+                                  "reason; never counted.")
         st += self.status_section("dead", "Dead ends", "Checked and ruled out.")
         st += self.by_hand_section()
         st += self.method_section()

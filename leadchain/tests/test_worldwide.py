@@ -116,9 +116,11 @@ class TestRecord(unittest.TestCase):
 
     def test_identity_matching(self):
         ids = crimerecord.subject_identifiers(self.c)
-        self.assertEqual(crimerecord.identity_match(ids, "John Example of Frederick was arrested.")[0], "matched")
+        # two anchors are needed: location alone or age alone is a possible namesake
+        self.assertEqual(crimerecord.identity_match(ids, "John Example of Frederick was arrested.")[0], "namesake?")
         # an age only counts against the date of the source (born 1985-04-17 -> 33 in November 2018)
-        self.assertEqual(crimerecord.identity_match(ids, "John Example, 33, was arrested.", date(2018, 11, 19))[0], "matched")
+        self.assertEqual(crimerecord.identity_match(ids, "John Example, 33, of Frederick was arrested.",
+                                                    date(2018, 11, 19))[0], "matched")
         self.assertEqual(crimerecord.identity_match(ids, "John Example, 33, was arrested.")[0], "namesake?")
         self.assertEqual(crimerecord.identity_match(ids, "John Example was arrested in Ohio.")[0], "namesake?")
         self.assertEqual(crimerecord.identity_match(ids, "John Example, 71, was arrested.")[0], "mismatch")

@@ -172,6 +172,73 @@ def state_links(case, parent_id: str) -> list:
     return out
 
 
+def custody_links(case, parent_id: str) -> list:
+    """State DOC lookup for the state the subject is HELD in (inmates are moved: Colorado to Wisconsin), from the
+    case facts. The step is recorded in case.meta['steps'] so the report can say whether it was done."""
+    if case.profile != "crime":
+        return []
+    ids = identity.subject_identifiers(case)
+    steps = case.meta.setdefault("steps", {})
+    states = [x for x in dict.fromkeys([ids.get("custody_state"), ids.get("state")]) if x]
+    steps["doc_lookup"] = states
+    out = []
+    name = case.subject["name"]
+    fac = (ids.get("facilities") or [""])[0].title()
+    for st in states:
+        if st in STATE_DOC:
+            label, url = STATE_DOC[st]
+        else:
+            q = urllib.parse.quote(f"{identity.CODE_TO_STATE[st].title()} department of corrections offender search")
+            label, url = f"{identity.CODE_TO_STATE[st].title()} department of corrections (find its offender search)", \
+                f"https://duckduckgo.com/?q={q}"
+        if case.find(source_url=url):
+            continue
+        why = (f"custody state from the case facts{(' (' + fac + ')') if fac else ''}" if st == ids.get("custody_state")
+               else "the subject's home state")
+        out.append(case.add_lead("document", f"Check by hand (corrections, {st}): {label} — search '{name}'; {why}",
+                                 [parent_id], source_url=url, found_by="records:links", confidence=0.2,
+                                 notes="state DOC lookup step; links only — the search form's terms do not allow "
+                                       "automated queries"))
+    return out
+
+
+def court_docket(case, parent_id: str) -> list:
+    """Court-docket step: the state court portal(s) for the case (search by name + year) and the case number if a
+    matched source stated it. Recorded in case.meta['steps']['court_docket']."""
+    if case.profile != "crime":
+        return []
+    ids = identity.subject_identifiers(case)
+    st = ids.get("state")
+    out = []
+    if st and st in STATE_COURTS:
+        label, url = STATE_COURTS[st]
+        if not case.find(source_url=url):
+            out.append(case.add_lead("document", f"Check by hand (court docket, {st}): {label} — search "
+                                     f"'{case.subject['name']}' and the case year", [parent_id], source_url=url,
+                                     found_by="records:links", confidence=0.2,
+                                     notes="court docket step; links only"))
+    case.meta.setdefault("steps", {})["court_docket"] = {"state": st or "", "case_numbers": ids.get("case_numbers", [])}
+    return out
+
+
+def completeness(case) -> list[str]:
+    """What is still missing before a crime case can be called done: case number, court docket, custody (DOC)."""
+    if case.profile != "crime":
+        return []
+    ids = identity.subject_identifiers(case)
+    steps = case.meta.get("steps") or {}
+    missing = []
+    if not ids.get("case_numbers"):
+        missing.append("no case number found: search the court docket by name + year")
+    if "court_docket" not in steps:
+        missing.append("court-docket step not run")
+    if "doc_lookup" not in steps:
+        missing.append("state DOC (custody) lookup step not run")
+    elif not ids.get("facilities") and not ids.get("custody_state"):
+        missing.append("custody not established: check the state DOC links (inmates can be held in another state)")
+    return missing
+
+
 def corroborate_cited(case) -> int:
     """An identity-matched Wikipedia article is corroborated by a cited reference that was itself fetched,
     identity-matched and verified from a T1/T2 source."""

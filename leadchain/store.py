@@ -33,7 +33,9 @@ LEAD_COLUMNS = ["lead_id", "parent_ids", "case", "type", "summary", "source_url"
                 "status", "confidence", "found_by", "depth", "created_at", "notes"]
 EVIDENCE_COLUMNS = ["lead_id", "url", "tier", "kind", "raw_file", "raw_sha256", "fetched_at", "quote"]
 TYPES = {"person", "account", "post", "mention", "document", "media", "place", "date", "claim", "company"}
-STATUSES = {"open", "expanding", "verified", "dead", "needs-public-confirm", "namesake?"}
+STATUSES = {"open", "expanding", "verified", "dead", "needs-public-confirm", "namesake?", "not-subject"}
+# "namesake?" = possible namesake (name + at most one anchor); "not-subject" = rejected by a hard contradiction
+NAMESAKE_LABEL = "namesake – not the subject"
 # automated subject searches whose hits must pass the identity gate (crime profile)
 AUTO_SOURCES = ("record:", "courtlistener", "fbi", "interpol", "un-sanctions", "uk-caselaw", "doj", "ddg", "gdelt",
                 "news", "rss", "wikipedia", "wikidata", "wayback", "internet-archive", "chronicling-america", "commons",
@@ -149,7 +151,8 @@ class Case:
     def create(cls, name: str, profile: str, case_name: str = "", aliases=(), usernames=(),
                dob: str = "", age_range: str = "", location: str = "", employer: str = "",
                role: str = "", company: str = "", domain: str = "", slug: str = "",
-               base: Path | None = None, country: str = "", case_numbers=()) -> "Case":
+               base: Path | None = None, country: str = "", case_numbers=(), court: str = "", judge: str = "",
+               facility: str = "", custody: str = "", custody_state: str = "", sentence: str = "") -> "Case":
         if profile not in PROFILES:
             raise ValueError(f"profile must be one of {sorted(PROFILES)}")
         base = Path(base or config.CASES_DIR)
@@ -168,7 +171,10 @@ class Case:
             "subject": {"name": name, "aliases": list(aliases), "usernames": list(usernames),
                         "dob": dob, "age_range": age_range, "location": location,
                         "employer": employer, "role": role, "country": cc,
-                        "case_numbers": [x for x in case_numbers if x]},
+                        "case_numbers": [x for x in case_numbers if x],
+                        # known case facts: identity anchors (and contradictions) for namesake checks
+                        "court": court, "judge": judge, "facility": facility, "custody": custody,
+                        "custody_state": custody_state, "sentence": sentence},
             "business": {"name": company, "domain": domain},
             "people": [], "protected": [], "photos": [],
         }
@@ -373,6 +379,36 @@ class Case:
         lead.notes = (lead.notes + "; " if lead.notes else "") + identity.note(st, why)
         return st
 
+    def reassess_identity(self) -> int:
+        """Re-check automated pages that were only possible matches (or unconfirmed) against the case facts learned
+        since (case number, court, facility, sentence). Claims under a re-tagged page follow it. Returns changes."""
+        if self.profile != "crime":
+            return 0
+        import identity
+        ids = identity.subject_identifiers(self)
+        changed = 0
+        for lead in list(self.leads.values()):
+            old = identity.parse_note(lead.notes)
+            if lead.type not in ("document", "mention") or old not in ("namesake?", "unconfirmed") \
+                    or not is_auto(lead.found_by) or lead.status in ("dead", "not-subject"):
+                continue
+            text = self._raw_text(lead)
+            if not text:
+                continue
+            st, why = identity.page_verdict(ids, text, url=lead.source_url)
+            if st == old:
+                continue
+            tag = identity.note(st, why)
+            lead.notes = re.sub(r"identity[= ](?:namesake\?|unconfirmed)(?:\s*\([^)]*\))?", tag, lead.notes, count=1)
+            for ch in self.children(lead.lead_id):
+                if ch.type == "claim" and identity.parse_note(ch.notes) == old:
+                    ch.notes = re.sub(r"identity[= ](?:namesake\?|unconfirmed)(?:\s*\([^)]*\))?",
+                                      f"identity={st}", ch.notes, count=1)
+            if lead.status == "namesake?":
+                lead.status = "open"
+            changed += 1
+        return changed
+
     def verification_basis(self, lead: Lead) -> tuple[bool, str]:
         evs = [e for e in self.evidence_for(lead.lead_id) if e.raw_sha256]
         if lead.source_tier == "T4":
@@ -406,12 +442,19 @@ class Case:
             ident = self.identity_of(lead) if any(e.raw_sha256 for e in self.evidence_for(lead.lead_id)) \
                 or __import__("identity").parse_note(lead.notes) else None
             if ident == "mismatch":
-                lead.status = "dead"
+                why = __import__("identity").reason_of(lead.notes)
+                if "full name not found" in why:
+                    lead.status = "dead"
+                else:  # a different person with the same name: kept, labelled, never counted
+                    lead.status = "not-subject"
+                    lead.confidence = min(float(lead.confidence), 0.1)
                 continue
             if ident == "namesake?":
                 lead.status = "namesake?"
                 lead.confidence = min(float(lead.confidence), 0.3)
                 continue
+            if lead.status in ("namesake?", "not-subject"):  # the verdict changed (new case facts): start again
+                lead.status = "open"
             ok, _ = self.verification_basis(lead)
             if ok and lead.status in ("open", "expanding", "verified"):
                 lead.status = "verified"

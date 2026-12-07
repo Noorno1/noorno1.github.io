@@ -1,16 +1,26 @@
 """Identity verification: is this source about THIS person, or a namesake?
 
-A source counts as MATCHED only when it names the subject in full AND agrees
-on at least one more identifier:
-  * date of birth (any common format) or birth year ("born 1985"),
-  * age, checked against the date of birth AT THE SOURCE'S DATE (±1 year);
-    an undated age can only rule a source out, never in,
-  * location (city / county / state; never the country alone),
-  * a known case number.
-Name-only sources are "namesake?". A source that contradicts an identifier
-(a different date of birth, an impossible age, a different middle initial)
-is "mismatch". Age alone never matches when the source places the person in
-a different US state.
+A source counts as MATCHED only when it names the subject in full AND at least
+TWO different strong anchors agree:
+  * exact date of birth,
+  * exact age at the source's date (an undated age can only rule a source out),
+  * jurisdiction: city / county / court of the known case (a state alone is weak),
+  * a known case number (2018CR2003 and 18CR2003 are the same number) or the judge,
+  * the known custody facility,
+  * the known sentence (e.g. life without parole),
+  * the known employer.
+Name plus one anchor, or plus weak evidence only (birth year, approximate age,
+state), is "namesake?" (a POSSIBLE namesake): never matched.
+
+A HARD CONTRADICTION rejects the source as "mismatch" (shown in reports as
+"namesake – not the subject", with the reason): a different date of birth or
+birth year, an impossible age, a different middle initial, the person placed in
+another US state, federal custody when the subject is in state custody, a
+release when the subject is serving life without parole.
+
+Case facts come from the case (`--court`, `--judge`, `--facility`, `--custody`,
+`--sentence`, `--case-number`) and are learned from identity-matched official
+and news pages (case.meta["case_facts"]).
 
 Plain code only: no LLM, no face matching.
 """
@@ -82,16 +92,34 @@ def subject_identifiers(case) -> dict:
         tokens = [t for t in tokens if t != name]
         tokens.append(name)
     born = parse_dob(s.get("dob", ""))
-    if not born and re.fullmatch(r"\s*\d{4}\s*", s.get("dob", "") or ""):
-        born = None  # year only: kept as birth_year
     age_range = None
     m = re.match(r"\s*(\d{1,3})\s*[-–]\s*(\d{1,3})\s*$", s.get("age_range", "") or "")
     if m:
         age_range = (int(m.group(1)), int(m.group(2)))
     year = born.year if born else (int(s["dob"].strip()) if re.fullmatch(r"\s*\d{4}\s*", s.get("dob", "") or "") else None)
-    cases = [x for x in (s.get("case_numbers") or []) if x]
+    facts = (getattr(case, "meta", None) or {}).get("case_facts") or {}
+    cases = list(dict.fromkeys([x for x in (s.get("case_numbers") or []) if x] + list(facts.get("case_numbers", []))))
+    courts = [x for x in [s.get("court", "")] + list(facts.get("courts", [])) if x]
+    juris = [t for t in tokens if t != (CODE_TO_STATE.get(st) if st else None)]
+    for c in courts:
+        c = fold(c)
+        juris.append(c)
+        m = re.search(r"\b([a-z][a-z'.-]+(?: [a-z][a-z'.-]+)?) county\b", c)
+        if m:
+            juris.append(m.group(1) + " county")
+    facilities = [fold(x) for x in [s.get("facility", "")] + list(facts.get("facilities", [])) if x]
+    judges = [fold(x).split()[-1] for x in [s.get("judge", "")] + list(facts.get("judges", [])) if x and x.split()]
+    custody = (s.get("custody") or facts.get("custody") or "").lower()
+    cstate = s.get("custody_state") or facts.get("custody_state") or ""
+    cstate = cstate if cstate in CODE_TO_STATE else (state_of(cstate) or "")
+    sentence = fold(s.get("sentence") or facts.get("sentence") or "")
+    employer = fold(s.get("employer") or "")
     return {"names": [s["name"]] + list(s.get("aliases", [])), "loc": tokens, "state": st, "born": born,
-            "birth_year": year, "age_range": age_range, "dob_text": s.get("dob", ""), "case_numbers": cases}
+            "birth_year": year, "age_range": age_range, "dob_text": s.get("dob", ""), "case_numbers": cases,
+            "jurisdiction": list(dict.fromkeys(j for j in juris if len(j) > 2)), "facilities": facilities,
+            "judges": [j for j in dict.fromkeys(judges) if len(j) > 2], "custody": custody,
+            "custody_state": cstate, "sentence": sentence,
+            "life": bool(re.search(r"\blife\b", sentence)), "employer": employer if len(employer) > 2 else ""}
 
 
 def age_on(born: date, when: date) -> int:
@@ -235,11 +263,133 @@ def _norm_case(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", fold(s))
 
 
+CASE_NO_RE = re.compile(r"(?i)\b((?:19|20)?\d{2})\s?-?\s?(CR|CF|CV|DR|JD|JV|F|M|CM|CRF)\s?-?\s?0*(\d{2,7})\b")
+
+
+def case_key(s: str) -> tuple | None:
+    """Normalised case number: '2018CR2003', '18CR2003' and '18-CR-2003' all give ('18', 'cr', 2003)."""
+    m = CASE_NO_RE.search(s or "")
+    if not m:
+        return None
+    return m.group(1)[-2:], m.group(2).lower(), int(m.group(3))
+
+
 def case_number_in(ids, text: str) -> bool:
     if not ids["case_numbers"]:
         return False
     t = _norm_case(text)
-    return any(len(_norm_case(c)) >= 5 and _norm_case(c) in t for c in ids["case_numbers"])
+    if any(len(_norm_case(c)) >= 5 and _norm_case(c) in t for c in ids["case_numbers"]):
+        return True
+    want = {k for k in (case_key(c) for c in ids["case_numbers"]) if k}
+    return bool(want & {(m.group(1)[-2:], m.group(2).lower(), int(m.group(3))) for m in CASE_NO_RE.finditer(text)})
+
+
+def _has(t: str, term: str) -> bool:
+    return bool(term) and re.search(r"\b" + re.escape(term) + r"\b", t) is not None
+
+
+def jurisdiction_in(ids, text: str) -> str | None:
+    t = fold(text)
+    return next((j for j in ids.get("jurisdiction", []) if _has(t, j)), None)
+
+
+def facility_in(ids, text: str) -> str | None:
+    t = fold(text)
+    for f in ids.get("facilities", []):
+        short = re.sub(r"\s+(institution|facility|center|centre)$", "", f)
+        if _has(t, f) or (len(short) > 8 and _has(t, short)):
+            return f
+    return None
+
+
+def judge_in(ids, text: str) -> str | None:
+    t = fold(text)
+    return next((j for j in ids.get("judges", []) if re.search(r"\bjudge\s+(?:[a-z.]+\s+){0,2}" + re.escape(j) + r"\b", t)), None)
+
+
+def sentence_in(ids, text: str) -> bool:
+    """The known sentence, stated as a fact (not "could face life")."""
+    if not ids.get("sentence"):
+        return False
+    t = fold(text)
+    num = re.search(r"\b(two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:consecutive\s+|concurrent\s+)?life", ids["sentence"])
+    if num:
+        return re.search(r"\b" + num.group(1) + r"\s+(?:\w+\s+){0,2}life\s+(?:sentences|terms)", t) is not None
+    if ids.get("life"):
+        return re.search(r"\bsentenced\s+(?:\w+\s+){0,3}to\s+(?:\w+\s+){0,3}life\b|"
+                         r"\bserving\s+(?:\w+\s+){0,3}life\b", t) is not None
+    return _has(t, ids["sentence"])
+
+
+def placed_elsewhere(ids, text: str, spans) -> str | None:
+    """A US state attached to the subject's name ("Name, 33, of Toledo, Ohio" / "an Ohio man, Name") that is
+    neither the subject's state nor the state they are held in. Returns the state's name."""
+    if not ids.get("state"):
+        return None
+    ok = {ids["state"], ids.get("custody_state") or ""}
+    t = fold(text)
+    for a, b in spans:
+        cands = []
+        m = re.match(r"\s*(?:,\s*\d{1,2}\s*)?,?\s*(?:of|from)\s+([^.;()]{2,40})", t[b:b + 60])
+        if m:
+            cands.append(m.group(1))
+        m = re.search(r"\b([a-z]+(?: [a-z]+)?) (?:man|woman|resident|native)\s*,?\s*$", t[max(0, a - 40):a])
+        if m:
+            cands.append(m.group(1))
+        for c in cands:
+            st = state_of(c)
+            if st and st not in ok:
+                return CODE_TO_STATE[st].title()
+    return None
+
+
+RELEASED_RE = re.compile(r"\b(released from (?:prison|jail|custody|federal custody)|was paroled|granted parole|"
+                         r"walked free|freed from prison)\b")
+
+
+def learn_case_facts(case, text: str) -> dict:
+    """Case facts stated on an identity-MATCHED page: case number, judge, court, custody facility and state,
+    life sentence. Stored in case.meta['case_facts'] and used as anchors from then on. Returns what was new."""
+    facts = case.meta.setdefault("case_facts", {})
+    new = {}
+
+    def add(key, val):
+        val = " ".join(val.split()).strip(" ,.")
+        lst = facts.setdefault(key, [])
+        if val and fold(val) not in [fold(x) for x in lst]:
+            lst.append(val)
+            new.setdefault(key, []).append(val)
+    for m in CASE_NO_RE.finditer(text):
+        ctx = text[max(0, m.start() - 60):m.start()].lower()
+        if re.search(r"case|docket|no\.|number|#", ctx) or re.fullmatch(r"\d{2,4}CR\d{2,7}", m.group(0).replace("-", "")):
+            add("case_numbers", m.group(0).replace(" ", ""))
+    for m in re.finditer(r"\b(?:District |Circuit |Superior |Chief |County )?Judge\s+((?:[A-Z][a-z]+\s+)?(?:[A-Z]\.\s+)?[A-Z][a-z]{2,})\b", text):
+        add("judges", m.group(1))
+    for m in re.finditer(r"\b((?:[A-Z][a-z]+\s){1,2}County\s+(?:District|Circuit|Superior|Criminal)\s+Court)\b", text):
+        add("courts", m.group(1))
+    fac_re = (r"\b((?:[A-Z][\w.'-]+\s){1,4}(?:Correctional Institution|Correctional Facility|Correctional Center|"
+              r"State Prison|State Penitentiary))(?:\s*(?:in|,)\s+([A-Z][a-z]+(?:\s[A-Z][a-z]+)?),\s+([A-Z][a-z]+(?:\s[A-Z][a-z]+)?))?")
+    for m in re.finditer(fac_re, text):
+        fac = re.sub(r"^(?:The|the|A|At|In|To)\s+", "", m.group(1))
+        add("facilities", fac)
+        if not re.search(r"(?i)federal|\bFCI\b|\bUSP\b", fac) and not facts.get("custody"):
+            facts["custody"] = new["custody"] = "state"
+        st = state_of(m.group(3) or "") if m.group(3) else None
+        if st and not facts.get("custody_state"):
+            facts["custody_state"] = new["custody_state"] = st
+    if not facts.get("custody_state"):
+        m = re.search(r"(?i)\b(?:moved|transferred|sent|relocated)\s+to\s+(?:a\s+)?(?:prison|correctional facility|"
+                      r"state prison)\s+in\s+([A-Z][a-z]+(?:\s[A-Z][a-z]+)?)", text)
+        st = state_of(m.group(1)) if m else None
+        if st:
+            facts["custody_state"] = new["custody_state"] = st
+            facts.setdefault("custody", "state")
+    m = re.search(r"(?i)\b(\w+)\s+(?:consecutive\s+)?life sentences\b[^.]{0,60}?without (?:the possibility of )?parole|"
+                  r"\blife (?:in prison )?without (?:the possibility of )?parole\b", text)
+    if m and not facts.get("sentence"):
+        num = m.group(1) if m.group(1) and m.group(1).lower() in ("two", "three", "four", "five", "six") else ""
+        facts["sentence"] = new["sentence"] = (f"{num.lower()} life sentences without parole" if num else "life without parole")
+    return new
 
 
 # ---------------------------------------------------------------- dates of sources
@@ -261,38 +411,70 @@ def source_date(text: str, url: str = "") -> date | None:
 
 
 # ---------------------------------------------------------------- verdict
-def assess(ids, text: str, when: date | None = None, url: str = "") -> tuple[str, list[str]]:
-    """('matched' | 'namesake?' | 'mismatch', reasons)."""
+def assess(ids, text: str, when: date | None = None, url: str = "", record: dict | None = None) -> tuple[str, list[str]]:
+    """('matched' | 'namesake?' | 'mismatch', reasons). 'mismatch' = rejected: namesake, not the subject.
+
+    record: structured fields of a register entry (e.g. the BOP locator): custody ('federal'/'state'),
+    released (a release date, '' or 'LIFE'), facility."""
     spans, mids_seen, mids_wanted = name_spans(text, ids["names"])
     if not spans:
         return "mismatch", ["full name not found"]
-    reasons = ["full name"]
+    reasons, anchors, weak = ["full name"], [], []
     if mids_wanted and mids_seen and not (mids_seen & mids_wanted):
         return "mismatch", reasons + [f"different middle initial ({', '.join(sorted(mids_seen)).upper()})"]
     agree, contra = dob_evidence(ids, text)
     if contra:
         return "mismatch", reasons + [contra]
-    if agree:
-        reasons.append(agree)
+    if agree == "date of birth":
+        anchors.append("date of birth")
+    elif agree:
+        weak.append(agree)
     when = when or source_date(text, url)
     ages = ages_near_name(text, spans, ids["names"])
     if ages:
         fits = [age_fits(ids, a, when) for a in ages]
-        if any(x is True for x in fits):
-            reasons.append(f"age {ages[fits.index(True)]} fits" + (f" on {when.isoformat()}" if when else ""))
-        elif all(x is False for x in fits):
+        if all(x is False for x in fits):
             return "mismatch", reasons + [f"age {ages[0]} does not fit the date of birth"]
-    loc_ok, loc_bad = location_evidence(ids, text)
-    if loc_ok:
-        reasons.append("location")
+        exact = [a for a in ages if when and ids["born"] and age_on(ids["born"], when) == a]
+        if exact:
+            anchors.append(f"age {exact[0]} fits on {when.isoformat()}")
+        elif any(x is True for x in fits):
+            a = ages[fits.index(True)]
+            weak.append(f"approximate age ({a}" + (f" on {when.isoformat()}" if when else "") + ")")
+    other = placed_elsewhere(ids, text, spans)
+    if other:
+        return "mismatch", reasons + [f"placed in a different state ({other})"]
+    t = fold(text)
+    if ids.get("life") and any(RELEASED_RE.search(t[max(0, a - 120):b + 160]) for a, b in spans):
+        return "mismatch", reasons + ["reported released, but the subject is serving life without parole"]
+    if record:
+        if record.get("custody") == "federal" and ids.get("custody") == "state":
+            return "mismatch", reasons + ["federal custody (Bureau of Prisons), but the subject is held in state prison"]
+        rel = (record.get("released") or "").strip()
+        if rel and not re.search(r"(?i)life|unknown|not listed", rel) and ids.get("life"):
+            return "mismatch", reasons + [f"release date {rel}, but the subject is serving life without parole"]
+    j = jurisdiction_in(ids, text)
+    if j:
+        anchors.append("location")
+    elif ids["state"] and location_evidence(ids, text)[0]:
+        weak.append("same state")
     if case_number_in(ids, text):
-        reasons.append("case number")
-    extra = reasons[1:]
-    if not extra:
-        return "namesake?", reasons + ["name only"]
-    if all(r.startswith("age") for r in extra) and loc_bad:
-        return "namesake?", reasons + ["but placed in a different state"]
-    return "matched", reasons
+        anchors.append("case number")
+    if judge_in(ids, text):
+        anchors.append("judge")
+    fac = facility_in(ids, text) or (facility_in(ids, record.get("facility", "")) if record else None)
+    if fac:
+        anchors.append("facility")
+    if sentence_in(ids, text):
+        anchors.append("known sentence")
+    if ids.get("employer") and _has(t, ids["employer"]):
+        anchors.append("employer")
+    reasons += anchors + weak
+    if len(anchors) >= 2:
+        return "matched", reasons
+    if anchors:
+        return "namesake?", reasons + [f"only one anchor ({anchors[0]}); two are needed"]
+    return "namesake?", reasons + (["name only"] if not weak else ["no strong anchor"])
 
 
 def page_verdict(ids, text: str, url: str = "") -> tuple[str, list[str]]:
@@ -312,3 +494,15 @@ def note(status: str, reasons: list[str]) -> str:
 def parse_note(notes: str) -> str | None:
     m = re.search(r"\bidentity[= ](matched|namesake\?|mismatch|unconfirmed)", notes or "")
     return m.group(1) if m else None
+
+
+def reason_of(notes: str) -> str:
+    """The reasons in a lead's identity tag ('' if none)."""
+    m = re.search(r"\bidentity[= ](?:matched|namesake\?|mismatch|unconfirmed)\s*\(([^)]*)\)", notes or "")
+    return m.group(1) if m else ""
+
+
+def rejection_reason(notes: str) -> str:
+    """Why a source was rejected as a namesake: the last reason of its identity tag."""
+    r = reason_of(notes)
+    return r.split(", ")[-1] if r else ""

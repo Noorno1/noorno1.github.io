@@ -35,7 +35,7 @@ import identity
 from intl import country, fold
 from net import FetchRefused, Fetcher
 from sources import ddg_available, ddg_search, gdelt_articles
-from store import now_iso, safe_write
+from store import NAMESAKE_LABEL, now_iso, safe_write
 from tiers import is_aggregator, registered_domain, tier_of
 
 EVENTS = OrderedDict([  # most specific first
@@ -200,18 +200,38 @@ def bop_inmate(case, f: Fetcher, parent_id: str) -> list:
     out = []
     for x in rows[:10]:
         age = int(x.get("age") or 0)
-        # BOP lists the age NOW: compare with the age the date of birth gives today (±1)
-        ok = identity.current_age_fits(ids, age) if age else None
-        if ok is False:
-            continue
-        status = "matched" if ok else "namesake?"
-        why = [f"age {age} fits the date of birth now"] if ok else ["name only (no date of birth or age to compare)"]
         rel = x.get("actRelDate") or x.get("projRelDate") or ""
-        lead = case.add_lead("document", f"Federal Bureau of Prisons: {x.get('nameFirst')} {x.get('nameLast')}, age {age}, "
+        name = f"{x.get('nameFirst', '')} {x.get('nameLast', '')}".strip()
+        # a federal register entry: federal custody, a release date and a facility can contradict the known case
+        status, why = identity.assess(ids, name.title(), record={"custody": "federal", "released": rel,
+                                                                  "facility": x.get("faclName") or ""})
+        if status != "mismatch" and age:
+            # BOP lists the age NOW: exact = one anchor; within a year = approximate (weak); otherwise not him
+            ok = identity.current_age_fits(ids, age)
+            now = identity.age_on(ids["born"], date.today()) if ids["born"] else None
+            why = [w for w in why if w not in ("name only", "no strong anchor") and "two are needed" not in w]
+            anchors = [w for w in why if w in ("facility", "case number", "judge", "location", "known sentence")]
+            if ok is False:
+                status, why = "mismatch", why + [f"age {age} does not fit the date of birth (would be {now} now)"
+                                                 if now is not None else f"age {age} outside the known age range"]
+            else:
+                if now is not None and now == age:
+                    anchors.append(f"age {age} fits the date of birth now")
+                elif ok:
+                    why.append(f"approximate age only ({age}; the date of birth gives {now} now)" if now is not None
+                               else f"age {age} in the known range (approximate)")
+                why = ["full name"] + anchors + [w for w in why[1:] if w not in anchors]
+                status = "matched" if len(anchors) >= 2 else "namesake?"
+                if status == "namesake?":
+                    why.append("possible namesake: name and age alone never identify a federal inmate")
+        label = {"matched": "identity matched", "namesake?": "possible namesake",
+                 "mismatch": NAMESAKE_LABEL}[status]
+        lead = case.add_lead("document", f"Federal Bureau of Prisons: {name}, age {age or 'not listed'}, "
                              f"register no. {x.get('inmateNum')}, {x.get('faclName') or 'facility not listed'}; "
-                             f"release {rel or 'not listed'} — identity {status}", [parent_id],
-                             source_url="https://www.bop.gov/inmateloc/", found_by="record:bop", confidence=0.6 if ok else 0.3,
-                             notes=identity.note(status, ["full name"] + why))
+                             f"release {rel or 'not listed'} — {label}", [parent_id],
+                             source_url="https://www.bop.gov/inmateloc/", found_by="record:bop",
+                             confidence={"matched": 0.6, "namesake?": 0.3, "mismatch": 0.05}[status],
+                             notes=identity.note(status, why))
         case.add_evidence(lead.lead_id, r.url, "source", r.raw, quote=f"{x.get('nameFirst')} {x.get('nameLast')} {x.get('inmateNum')}").tier = "T1"
         out.append(lead)
     return out
@@ -222,7 +242,10 @@ def search_record_pages(case, f: Fetcher, name: str) -> list[dict]:
     region = c["ddg"] if c else "wt-wt"
     loc = case.subject.get("location", "").split(",")[0]
     q_events = "arrested OR charged OR sentenced OR convicted OR indicted OR wanted"
+    full = max([case.subject["name"]] + list(case.subject.get("aliases", [])), key=len)
     queries = [f'"{name}" {q_events}', f'"{name}" {loc} {q_events}'.strip(), f'"{name}" site:.gov',
+               f'"{name}" sentenced', f'"People v. {full}" OR "State v. {full}" OR "{name}" "case number"',
+               f'"{name}" "Department of Corrections" OR "Correctional Institution" OR transferred prison',
                f'"{name}" sheriff OR police OR "district attorney" OR prosecutor',
                f'"{name}" mugshot OR booking']
     hits, seen = [], set()
@@ -263,7 +286,6 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
     rec = case.add_lead("document", f"Criminal-record search for {name}", [root], found_by="record", confidence=0.9)
     import discover
     stats = {"official": records.run(case, f, llm, name, rec.lead_id)}
-    stats["bop"] = len(bop_inmate(case, f, rec.lead_id))
     stats["state_links"] = len(discover.state_links(case, rec.lead_id))
     # known cases: the identity-matched Wikipedia article and the sources it cites
     wiki = discover.wikipedia(case, f, llm, rec.lead_id, found_by="record:wikipedia", max_refs=30)
@@ -273,6 +295,8 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
         text = raw_path.read_text(encoding="utf-8", errors="replace").split("\n---\n", 1)[-1] \
             if raw_path and raw_path.exists() else ""
         _page_events(case, f, ids, doc.source_url, doc, tier_of(doc.source_url), text, raw_path, "matched")
+        learn_facts(case, doc, text, raw_path)
+    ids = subject_identifiers(case)  # learned case facts are anchors from here on
     hits = [{"url": l.source_url, "title": l.summary, "via": "wikipedia-ref", "lead": l} for l in wiki["refs"]]
     known = {h["url"] for h in hits}
     hits += [h for h in search_record_pages(case, f, name) if h["url"] not in known]
@@ -321,10 +345,21 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
         if not identity.parse_note(doc.notes):
             doc.notes += "; " + identity.note(status, why)
         if status == "mismatch":
-            doc.status = "dead"
-            doc.notes += " | " + ("subject not named in full" if why[-1] == "full name not found" else "different person")
+            if why[-1] == "full name not found":
+                doc.status = "dead"
+                doc.notes += " | subject not named in full"
+            else:  # kept and labelled, with the reason
+                doc.status = "not-subject"
+                doc.notes += f" | {NAMESAKE_LABEL}: {why[-1]}"
             continue
         _page_events(case, f, ids, url, doc, tier, text, raw_path, status)
+        if status == "matched" and learn_facts(case, doc, text, raw_path):
+            ids = subject_identifiers(case)
+    # federal register AFTER the case facts are known: custody, facility and sentence can contradict a namesake
+    stats["bop"] = len(bop_inmate(case, f, rec.lead_id))
+    stats["custody"] = len(discover.custody_links(case, rec.lead_id))
+    stats["docket"] = len(discover.court_docket(case, rec.lead_id))
+    stats["reassessed"] = case.reassess_identity()
     from ingest import corroborate_all
     stats["corroborated"] = corroborate_all(case)
     case.recompute_statuses()  # references must be verified before they can corroborate the article citing them
@@ -335,6 +370,40 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
     stats["sheet"] = str(sheet)
     stats["suggested_role"] = suggest_role(case)
     return stats
+
+
+FACT_LABEL = {"case_numbers": "Case number", "judges": "Judge", "courts": "Court", "facilities": "Custody facility",
+              "custody_state": "Custody state", "sentence": "Sentence"}
+
+
+def learn_facts(case, doc, text: str, raw_path) -> dict:
+    """Case facts (case number, judge, court, custody facility, sentence) stated on an identity-matched page:
+    learned as identity anchors and recorded as fact leads quoting the page."""
+    main = text.split("=== MAIN ARTICLE TEXT ===", 1)[-1]
+    new = identity.learn_case_facts(case, main)
+    if not new:
+        return new
+    sents = sentences(main)
+    for key, vals in new.items():
+        for v in (vals if isinstance(vals, list) else [vals]):
+            probe = identity.CODE_TO_STATE.get(v, v) if key == "custody_state" else v
+            words = [w for w in re.findall(r"[a-z0-9]+", probe.lower()) if len(w) > 2][:3]
+            quote = next((x for x in sents if all(w in x.lower() for w in words)), "")
+            if not quote:
+                continue
+            cl = case.add_lead("claim", quote, [doc.lead_id], source_url=doc.source_url, found_by="record:fact",
+                               confidence=0.7, notes=f"fact={key}; value={v}; identity=matched (from {doc.lead_id})")
+            if cl.found_by == "record:event":  # the same sentence is already a record event: keep it, tag the fact
+                if f"fact={key}" not in cl.notes:
+                    cl.notes += f"; fact={key}"
+            else:
+                cl.found_by = "record:fact"
+            src = next((e for e in case.evidence_for(doc.lead_id) if e.raw_sha256), None)
+            ev = case.add_evidence(cl.lead_id, src.url if src else doc.source_url, "source",
+                                   {"raw_file": src.raw_file if src else "", "sha256": src.raw_sha256 if src else "",
+                                    "fetched_at": src.fetched_at if src else ""}, quote=quote)
+            ev.tier = tier_of(doc.source_url)
+    return new
 
 
 def _page_events(case, f: Fetcher, ids, url: str, doc, tier: str, text: str, raw_path, status: str) -> int:
@@ -394,7 +463,7 @@ def record_digest(case) -> dict:
     rows = _events(case)
     matched = [(l, kv) for l, kv in rows if kv.get("identity") == "matched" and l.status == "verified"]
     unconf = [(l, kv) for l, kv in rows if (l, kv) not in matched]
-    namesake = [(l, kv) for l, kv in unconf if kv.get("identity") != "matched"]
+    namesake = [(l, kv) for l, kv in unconf if kv.get("identity") != "matched" and l.status != "not-subject"]
     pending = [(l, kv) for l, kv in unconf if kv.get("identity") == "matched"]
     merged: "OrderedDict[tuple, dict]" = OrderedDict()
     for l, kv in sorted(matched, key=lambda x: (x[1].get("when") or "9999", x[0].lead_id)):
@@ -433,8 +502,9 @@ def write_sheet(case, llm=None):
          f"Generated {now_iso()} by LeadChain. Aliases: {', '.join(case.subject.get('aliases', [])) or 'none'}. "
          f"Identifiers used to rule out namesakes: {', '.join(have_ids) or 'none (add --dob or --age-range and --location)'}.", "",
          f"**Status:** {status}", "",
-         "A source is counted only if it names this person in full and agrees on at least one more identifier "
-         "(date of birth, age at the source's date, location or case number). Record facts come from court, government and established news "
+         "A source is counted only if it names this person in full and at least two strong anchors agree "
+         "(exact date of birth, exact age at the source's date, the case's city / county / court, case number or judge, "
+         "custody facility, known sentence). Record facts come from court, government and established news "
          "sources only. Juvenile records are excluded.", ""]
     import discover
     gone = discover.unavailable_note(case)
@@ -482,7 +552,7 @@ def write_sheet(case, llm=None):
     if not dg["pending"]:
         L.append("_None._")
     L += ["", "## Possible namesakes (not this person)", "",
-          "Same name, but no date of birth, age, location or case number agrees. Not counted.", ""]
+          "Same name, but fewer than two strong anchors agree. Not counted.", ""]
     for l, kv in dg["namesakes"][:30]:
         L.append(f"- {EVENT_LABEL.get(kv.get('event'), kv.get('event'))}: “{l.summary[:200]}” "
                  f"({l.source_tier}, identity {kv.get('identity') or 'not checked'}) <{l.source_url}>")
@@ -491,6 +561,11 @@ def write_sheet(case, llm=None):
         L.append(f"- {l.summary[:200]} ({l.source_tier}, {l.found_by}) <{l.source_url}>")
     if not dg["namesakes"] and not others:
         L.append("_None._")
+    import report as _report
+    L += ["", "## Namesakes – not the subject (rejected)", "",
+          "Same name, but a hard contradiction (another date of birth or state, federal vs state custody, released vs "
+          "life sentence) shows a different person. Kept for the record with the reason; never counted.", ""]
+    L += _report.rejected_lines(case, 40)
     L += ["", "## All sources (proof)", "", "| Lead | Tier | Source | Saved copy | SHA-256 | Fetched |", "|---|---|---|---|---|---|"]
     rec_ids = {l.lead_id for l in case.leads.values() if l.found_by.startswith("record") or l.found_by in
                ("courtlistener", "doj", "fbi", "interpol", "un-sanctions", "uk-caselaw")}

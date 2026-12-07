@@ -41,12 +41,29 @@ def _llm(args) -> LLM:
     return LLM(enabled=not getattr(args, "no_llm", False))
 
 
+FACT_ARGS = ("court", "judge", "facility", "custody", "custody_state", "sentence")
+
+
+def _facts(a) -> dict:
+    """Known case facts from the command line (identity anchors)."""
+    return {k: getattr(a, k, None) or "" for k in FACT_ARGS}
+
+
+def _fact_args(s):
+    s.add_argument("--court", help='known court, e.g. "Weld County District Court" (identity anchor)')
+    s.add_argument("--judge", help="known judge (identity anchor)")
+    s.add_argument("--facility", help='known custody facility, e.g. "Dodge Correctional Institution"')
+    s.add_argument("--custody", choices=["state", "federal", "county", "none"], help="known custody type")
+    s.add_argument("--custody-state", help="US state the subject is held in (e.g. WI)")
+    s.add_argument("--sentence", help='known sentence, e.g. "five life sentences without parole"')
+
+
 def cmd_new_case(a):
     c = Case.create(a.name, a.profile, case_name=a.case_name or "", aliases=a.alias or [],
                     usernames=a.username or [], dob=a.dob or "", age_range=a.age_range or "",
                     location=a.location or "", employer=a.employer or "", role=a.role or "",
                     company=a.company or "", domain=a.domain or "", slug=a.slug or "",
-                    country=a.country or "", case_numbers=a.case_number or [])
+                    country=a.country or "", case_numbers=a.case_number or [], **_facts(a))
     import intl
     cc = c.subject.get("country")
     print(f"created case {c.slug} at {c.dir} (country: {intl.COUNTRIES[cc]['name'] if cc else 'not set — add --country for local sources'})")
@@ -239,6 +256,9 @@ def cmd_lookup(a):
         for al in a.alias or []:
             if al not in c.meta["subject"].setdefault("aliases", []):
                 c.meta["subject"]["aliases"].append(al)
+        for k, v in _facts(a).items():
+            if v:
+                c.meta["subject"][k] = v
         for n in a.case_number or []:
             c.meta["subject"].setdefault("case_numbers", [])
             if n not in c.meta["subject"]["case_numbers"]:
@@ -247,7 +267,7 @@ def cmd_lookup(a):
     except FileNotFoundError:
         c = Case.create(a.name, "crime", case_name=f"{a.name}: record lookup", aliases=a.alias or [], dob=a.dob or "",
                         age_range=a.age_range or "", location=a.location or "", role="unknown", slug=slug,
-                        country=a.country or "", case_numbers=a.case_number or [])
+                        country=a.country or "", case_numbers=a.case_number or [], **_facts(a))
     print(f"case {c.slug} — searching records for {a.name}…", file=sys.stderr)
     res = _record_job(c, _llm(a), a.budget)
     role = res.get("suggested_role")
@@ -321,6 +341,7 @@ def main(argv=None):
     s.add_argument("--domain")
     s.add_argument("--photo", help="photo for reverse-image provenance only")
     s.add_argument("--case-number", action="append", help="known court case number (an identity anchor), repeatable")
+    _fact_args(s)
     s.add_argument("--slug")
     s.set_defaults(fn=cmd_new_case)
 
@@ -407,6 +428,7 @@ def main(argv=None):
     s.add_argument("--location", help="city, state/region, country")
     s.add_argument("--country")
     s.add_argument("--case-number", action="append", help="known court case number (an identity anchor), repeatable")
+    _fact_args(s)
     s.add_argument("--slug")
     s.add_argument("--budget", type=int, default=40, help="max pages fetched")
     s.add_argument("--footprint", action="store_true",

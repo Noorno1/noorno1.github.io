@@ -11,7 +11,7 @@ from collections import defaultdict
 from datetime import datetime
 
 from extract import find_dates, parse_date
-from store import now_iso, safe_write
+from store import NAMESAKE_LABEL, now_iso, safe_write
 from tiers import registered_domain
 
 
@@ -21,7 +21,7 @@ FACT_TYPES = ("claim", "date", "place", "company", "person")
 def is_fact(lead) -> bool:
     """A lead that may be reported as a fact. Record events count only when the identity matched the subject:
     a verified article about a namesake is still about someone else."""
-    if lead.type not in FACT_TYPES or lead.status == "namesake?":
+    if lead.type not in FACT_TYPES or lead.status in ("namesake?", "not-subject"):
         return False
     from identity import parse_note
     ident = parse_note(lead.notes)
@@ -33,6 +33,20 @@ def is_fact(lead) -> bool:
 def namesakes(case) -> list:
     """Leads whose source names someone with the subject's name but no second identifier: not this person."""
     return sorted((l for l in case.leads.values() if l.status == "namesake?"), key=lambda l: l.lead_id)
+
+
+def rejected(case) -> list:
+    """Leads rejected by a hard contradiction: a different person with the subject's name (kept, labelled)."""
+    return sorted((l for l in case.leads.values() if l.status == "not-subject"), key=lambda l: l.lead_id)
+
+
+def rejected_lines(case, limit: int = 80) -> list[str]:
+    from identity import rejection_reason
+    out = []
+    for l in rejected(case)[:limit]:
+        out.append(f"- `{l.lead_id}` **{NAMESAKE_LABEL}** — {l.summary[:180]} "
+                   f"{('<' + l.source_url + '>') if l.source_url else ''} — reason: {rejection_reason(l.notes) or 'contradiction'}")
+    return out or ["_None._"]
 
 
 def _best_source(case, lead):
@@ -82,12 +96,16 @@ def build(case) -> str:
          f"- Generated: {now_iso()} · Leads: {len(leads)} · Verified: {len(verified)} · "
          f"Open: {len(by_status['open'])} · Dead: {len(by_status['dead'])} · "
          f"Needs public confirmation: {len(by_status['needs-public-confirm'])} · "
-         f"Possible namesakes: {len(by_status['namesake?'])}",
+         f"Possible namesakes: {len(by_status['namesake?'])} · "
+         f"Rejected namesakes (not the subject): {len(by_status['not-subject'])}",
          "- Verification rule: a fetched T1 (court/government) or T2 (established news) source, or two independent "
          "T3 sources. Raw page text for every source is in `raw/` with its SHA-256 and fetch time.",
-         "- Identity rule (crime profile): a source counts only if it names the subject in full AND agrees on a "
-         "date of birth, an age at the source's date, a location or a case number. Name-only sources are listed "
-         "under \"Possible namesakes (not this person)\" and never verified.",
+         "- Identity rule (crime profile): a source counts only if it names the subject in full AND at least two "
+         "strong anchors agree (exact date of birth, exact age at the source's date, the case's city / county / "
+         "court, case number or judge, custody facility, known sentence, employer). Name plus one anchor is listed "
+         "under \"Possible namesakes (not this person)\" and never verified. A hard contradiction (another date of "
+         "birth or state, federal vs state custody, released vs life sentence) rejects the source: it is kept under "
+         "\"Namesakes – not the subject\" with the reason.",
          "- Personal phone numbers, emails, home addresses and protected names (minors, relatives) are redacted.", ""]
     import discover
     gone = discover.unavailable_note(case)
@@ -140,6 +158,9 @@ def build(case) -> str:
                  f"{('<' + l.source_url + '>') if l.source_url else ''}{(' ' + why.group(1)) if why and why.group(1) else ''}")
     if not by_status["namesake?"]:
         L.append("_None._")
+    L += ["", "## Namesakes – not the subject (rejected)", "",
+          "Same name, but a hard contradiction shows this is a different person. Kept for the record; never counted.", ""]
+    L += rejected_lines(case)
     L += ["", "## Dead ends", ""]
     for l in by_status["dead"][:80]:
         L.append(f"- `{l.lead_id}` {l.summary[:140]} — {l.notes[-80:]}")

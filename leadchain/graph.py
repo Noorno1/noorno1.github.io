@@ -21,6 +21,7 @@ STATUS = {
     "expanding": ("#C98A12", "Expanding"),
     "needs-public-confirm": ("#B3261E", "Needs public confirmation"),
     "namesake?": ("#8A5A9E", "Possible namesake (not this person)"),
+    "not-subject": ("#5B3A6B", "Namesake – not the subject (rejected)"),
     "dead": ("#9AA1AA", "Dead end"),
 }
 TIERS = {
@@ -219,7 +220,8 @@ document.getElementById('tally').innerHTML =
   `${esc(M.subject)} is the subject. <b>${plural(DATA.nodes.length, 'lead')}</b>, ` +
   `<b>${count('verified')}</b> verified` +
   (count('needs-public-confirm') ? `, ${count('needs-public-confirm')} waiting on public confirmation` : '') +
-  (count('namesake?') ? `, ${count('namesake?')} possible namesakes set aside` : '') + '.';
+  (count('namesake?') ? `, ${count('namesake?')} possible namesakes set aside` : '') +
+  (count('not-subject') ? `, ${count('not-subject')} namesakes rejected (not the subject)` : '') + '.';
 
 const shown = Object.fromEntries(Object.keys(S).map(k => [k, true]));
 const chips = document.getElementById('chips');

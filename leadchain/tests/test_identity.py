@@ -29,7 +29,8 @@ COURTLISTENER = "United States v. Christopher Watts. District Court, N.D. Ohio. 
 
 def watts(tmp: Path, **kw) -> Case:
     args = dict(case_name="Watts family murders", role="convicted", aliases=["Chris Watts", "Christopher Lee Watts"],
-                dob="1985-05-16", location="Frederick, Colorado", base=tmp, slug="watts")
+                dob="1985-05-16", location="Frederick, Colorado", base=tmp, slug="watts",
+                court="Weld County District Court")  # known court: a jurisdiction anchor (two anchors are needed)
     args.update(kw)
     return Case.create("Christopher Watts", "crime", **args)
 
@@ -78,22 +79,25 @@ class TestAssess(unittest.TestCase):
         self.assertEqual(identity.assess(self.ids, COURTLISTENER)[0], "namesake?")
 
     def test_age_alone_does_not_match_when_state_disagrees(self):
+        # stricter rule: a person placed in another US state is a hard contradiction (rejected, not just possible)
         st, why = identity.assess(self.ids, "Christopher Watts, 33, of Toledo, Ohio, was charged.", date(2018, 9, 1))
-        self.assertEqual(st, "namesake?")
-        self.assertIn("but placed in a different state", why)
+        self.assertEqual(st, "mismatch")
+        self.assertIn("placed in a different state (Ohio)", why)
 
     def test_contradicting_birth_year_and_middle_initial(self):
         self.assertEqual(identity.assess(self.ids, "Christopher Watts (born 1962) is a politician.")[0], "mismatch")
         self.assertEqual(identity.assess(self.ids, "Christopher J. Watts of Denver, Colorado was fined.")[0], "mismatch")
-        # conjunctions are not middle names
-        self.assertEqual(identity.assess(self.ids, "Christopher and Shanann Watts lived in Frederick.")[0], "matched")
+        # conjunctions are not middle names (one anchor, Frederick: possible, not rejected)
+        self.assertEqual(identity.assess(self.ids, "Christopher and Shanann Watts lived in Frederick.")[0], "namesake?")
 
     def test_case_number(self):
         c = watts(Path(tempfile.mkdtemp()), case_numbers=["18CR3329"])
         ids = identity.subject_identifiers(c)
         st, why = identity.assess(ids, "People v. Christopher Watts, case 18-CR-3329.")
-        self.assertEqual(st, "matched")
+        self.assertEqual(st, "namesake?")  # one anchor only
         self.assertIn("case number", why)
+        st, why = identity.assess(ids, "People v. Christopher Watts of Frederick, case 18-CR-3329.")
+        self.assertEqual(st, "matched")
 
     def test_surname_only_is_not_a_name_match(self):
         self.assertEqual(identity.assess(self.ids, "Mr Watts was arrested in Frederick.")[0], "mismatch")
@@ -101,7 +105,10 @@ class TestAssess(unittest.TestCase):
 
     def test_dob_formats(self):
         for s in ("born 16 May 1985", "DOB: 05/16/1985", "born 1985-05-16", "born on May 16th, 1985"):
-            self.assertEqual(identity.assess(self.ids, f"Christopher Watts, {s}.")[0], "matched", s)
+            st, why = identity.assess(self.ids, f"Christopher Watts, {s}.")
+            self.assertIn("date of birth", why, s)
+            self.assertEqual(st, "namesake?", s)  # one anchor only
+            self.assertEqual(identity.assess(self.ids, f"Christopher Watts of Frederick, {s}.")[0], "matched", s)
 
 
 class TestBOP(unittest.TestCase):
@@ -127,8 +134,10 @@ class TestBOP(unittest.TestCase):
     def test_current_age(self):
         now = identity.age_on(date(1985, 5, 16), date.today())
         c, leads = self._run([now, now - 9, now + 12])
-        self.assertEqual(len(leads), 1, [l.summary for l in leads])  # the other two are not him
-        self.assertIn("identity=matched", leads[0].notes)
+        # name + age never identifies a federal inmate: a possible namesake; the other two are rejected but kept
+        self.assertEqual(len(leads), 3, [l.summary for l in leads])
+        self.assertIn("identity=namesake?", leads[0].notes)
+        self.assertTrue(all("identity=mismatch" in l.notes and "does not fit" in l.notes for l in leads[1:]))
         self.assertTrue(identity.current_age_fits(identity.subject_identifiers(c), now + 1))
         self.assertFalse(identity.current_age_fits(identity.subject_identifiers(c), now - 9))
 
