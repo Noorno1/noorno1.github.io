@@ -394,7 +394,7 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
         st = ingest_url(case, f, llm, url, rec.lead_id, f"record:{h['via']}", max_claims=8, title_hint=h["title"],
                         into=h.get("lead"), lead_type=h["lead"].type if h.get("lead") else "document")
         doc = st["doc"]
-        if doc is None or st["how"] in ("unreachable", "already"):
+        if doc is None or st["how"] in ("unreachable", "blocked", "gone", "already"):
             continue
         raw_path = next((case.dir / e.raw_file for e in case.evidence_for(doc.lead_id) if e.raw_file), None)
         text = raw_path.read_text(encoding="utf-8", errors="replace").split("\n---\n", 1)[-1] if raw_path and raw_path.exists() else ""
@@ -506,6 +506,8 @@ def _events(case):
             continue
         kv = dict(x.split("=", 1) for x in l.notes.split("; ") if "=" in x)
         kv["identity"] = identity.parse_note(l.notes) or kv.get("identity", "")
+        if l.status == "verified" and "verified by agreement" in l.notes:
+            kv["identity"] = "matched"  # 2+ reputable sources agree, one identity-matched
         rows.append((l, kv))
     return rows
 

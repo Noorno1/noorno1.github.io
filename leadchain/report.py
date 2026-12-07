@@ -25,6 +25,8 @@ def is_fact(lead) -> bool:
         return False
     from identity import parse_note
     ident = parse_note(lead.notes)
+    if "verified by agreement" in (lead.notes or "") and lead.status == "verified":
+        ident = "matched"  # two or more reputable sources agree, one identity-matched (bug 7)
     if ident and ident != "matched":
         return False
     if lead.found_by == "record:event" and "certainty=possible" in (lead.notes or ""):
@@ -163,6 +165,12 @@ def build(case) -> str:
     L += ["", "## Namesakes – not the subject (rejected)", "",
           "Same name, but a hard contradiction shows this is a different person. Kept for the record; never counted.", ""]
     L += rejected_lines(case)
+    L += ["", "## Blocked or paywalled – retry", "",
+          "The page exists but refused this client (HTTP 402/403/406/429), or could not be reached; the browser-like "
+          "retry and archive.org found no copy. Not a dead end: run again later or open by hand.", ""]
+    blocked = [l for l in leads if l.status != "dead" and re.search(r"blocked/paywalled – retry|unreachable – retry", l.notes)]
+    L += [f"- `{l.lead_id}` {l.summary[:140]} <{l.source_url}> — {l.notes.split('|')[-1].strip()[:120]}"
+          for l in blocked] or ["_None._"]
     L += ["", "## Dead ends", ""]
     for l in by_status["dead"][:80]:
         L.append(f"- `{l.lead_id}` {l.summary[:140]} — {l.notes[-80:]}")

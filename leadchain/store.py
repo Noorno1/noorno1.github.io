@@ -409,6 +409,46 @@ class Case:
             changed += 1
         return changed
 
+    def _page_identity_by_raw(self) -> dict:
+        """raw file -> identity verdicts of the page lead(s) that fetched it."""
+        import identity
+        out: dict[str, set] = {}
+        for e in self.evidence:
+            l = self.leads.get(e.lead_id)
+            if e.kind == "source" and e.raw_file and l is not None and l.type in ("document", "mention"):
+                t = identity.parse_note(l.notes)
+                if t:
+                    out.setdefault(e.raw_file, set()).add(t)
+        return out
+
+    def agreement(self, lead: Lead) -> tuple[int, bool]:
+        """(independent reputable domains that state this claim, whether one of them is an identity-matched page).
+        Reputable = a fetched T1 (court/government) or T2 (established news) copy; Wayback copies count as the
+        original publisher."""
+        pages = self._page_identity_by_raw()
+        doms, matched = set(), False
+        for e in self.evidence_for(lead.lead_id):
+            if not e.raw_sha256 or e.kind not in ("source", "corroboration") or e.tier not in ("T1", "T2"):
+                continue
+            ids = pages.get(e.raw_file, set())
+            if "mismatch" in ids:
+                continue
+            m = re.search(r"/web/\d+[a-z_]*/(https?://.+)$", e.url)
+            doms.add(registered_domain(m.group(1) if m else e.url))
+            matched = matched or "matched" in ids
+        return len(doms), matched
+
+    def verified_by_agreement(self, lead: Lead) -> str:
+        """Bug 7: a claim whose own page is only a possible match (or unconfirmed) is still verified, as Tier 2, when
+        two or more independent reputable sources state the same fact and at least one of them is identity-matched
+        to the subject. Returns the basis, or ''."""
+        if lead.type != "claim":
+            return ""
+        n, matched = self.agreement(lead)
+        if n >= 2 and matched:
+            return f"Tier 2 by agreement: {n} independent reputable sources state this fact, one identity-matched"
+        return ""
+
     def verification_basis(self, lead: Lead) -> tuple[bool, str]:
         evs = [e for e in self.evidence_for(lead.lead_id) if e.raw_sha256]
         if lead.source_tier == "T4":
@@ -425,6 +465,10 @@ class Case:
             ok = ok or (len(t3_domains) >= 1 and len({registered_domain(s.url) for s in signals} - t3_domains) >= 1)
             basis += f"; {len(signals)} confirming signal(s)"
         ident = self.identity_of(lead) if evs else None
+        if ident in ("namesake?", "unconfirmed"):
+            agreed = self.verified_by_agreement(lead)
+            if agreed:
+                return True, agreed
         if ident is not None and ident != "matched":
             return False, (f"identity {ident}: the source does not match the subject's full name plus a date of "
                            f"birth, age, location or case number")
@@ -449,7 +493,7 @@ class Case:
                     lead.status = "not-subject"
                     lead.confidence = min(float(lead.confidence), 0.1)
                 continue
-            if ident == "namesake?":
+            if ident == "namesake?" and not self.verified_by_agreement(lead):
                 lead.status = "namesake?"
                 lead.confidence = min(float(lead.confidence), 0.3)
                 continue
@@ -461,6 +505,34 @@ class Case:
                 lead.confidence = max(float(lead.confidence), 0.8)
             elif not ok and lead.status == "verified":
                 lead.status = "open"
+            if lead.status == "verified" and ident in ("namesake?", "unconfirmed") and self.verified_by_agreement(lead):
+                if "verified by agreement" not in lead.notes:
+                    lead.notes = (lead.notes + "; " if lead.notes else "") + "verified by agreement"
+                if lead.source_tier == "T3":
+                    lead.source_tier = "T2"  # promoted: the fact is carried by reputable sources
+                    if "tier=T2 by agreement" not in lead.notes:
+                        lead.notes += "; tier=T2 by agreement"
+        self._promote_pages_by_agreement()
+
+    def _promote_pages_by_agreement(self):
+        """An established-news or official page that was only a possible match (or unconfirmed) is verified when two
+        or more of its claims are verified by agreement with identity-matched sources: it is coverage of this case."""
+        if self.profile != "crime":
+            return
+        import identity
+        for lead in self.leads.values():
+            if lead.type not in ("document", "mention") or lead.source_tier not in ("T1", "T2") \
+                    or lead.status not in ("open", "namesake?") or not any(e.raw_sha256 for e in self.evidence_for(lead.lead_id)):
+                continue
+            if identity.parse_note(lead.notes) not in ("namesake?", "unconfirmed"):
+                continue
+            agreed = [c for c in self.children(lead.lead_id)
+                      if c.type == "claim" and c.status == "verified" and c.source_url == lead.source_url]
+            if len(agreed) >= 2:
+                lead.status = "verified"
+                lead.confidence = max(float(lead.confidence), 0.7)
+                if "verified by agreement" not in lead.notes:
+                    lead.notes += f"; verified by agreement ({len(agreed)} of its facts agree with matched sources)"
 
     def set_status(self, lead_id: str, status: str, note: str = ""):
         if status not in STATUSES:

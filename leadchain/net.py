@@ -203,6 +203,7 @@ class Fetcher:
         self.unavailable: dict[str, dict] = {}   # host -> {status, purpose, at}
         self._cool: dict[str, float] = {}        # host -> monotonic time until which it is skipped
         self.last_headers: dict = {}
+        self.last_blocked_status = None
         ctx = ssl.create_default_context()
         self._opener = urllib.request.build_opener(
             urllib.request.ProxyHandler(), urllib.request.HTTPSHandler(context=ctx))

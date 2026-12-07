@@ -16,13 +16,37 @@ from sources import wayback_closest
 from tiers import registered_domain, tier_of
 
 
+# 402 Payment Required, 403 Forbidden, 406 Not Acceptable, 429 Too Many Requests, 451: the page exists but this
+# client was refused (paywall, bot wall, rate limit). Retry, never "dead". Only 404 / 410 mean the page is gone.
+BLOCKED_STATUS = {401, 402, 403, 406, 429, 451}
+GONE_STATUS = {404, 410}
+BROWSER_HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
+                                 "Chrome/124.0 Safari/537.36",
+                   "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                   "Accept-Language": "en-US,en;q=0.9"}
+BLOCKED_NOTE = "blocked/paywalled – retry"
+
+
 def fetch_with_archive(f: Fetcher, url: str, purpose: str = "") -> tuple[Response | None, str]:
-    """Return (response, how). Falls back to the Wayback copy when the live page
-    is unreachable, refused by robots, paywalled or gone."""
+    """Return (response, how): how is 'live', 'wayback', 'blocked' (402/403/406/429: refused, the page exists),
+    'gone' (404/410) or 'unreachable' (network error, robots.txt, server error).
+
+    A refused or near-empty live page is retried once with a browser-like User-Agent (robots.txt is still
+    obeyed), then the Wayback Machine copy is tried."""
+    live = None
     try:
         r = f.get(url, purpose=purpose)
+        live = r.status
         if r.status < 400 and len(r.text) > 400:
             return r, "live"
+        if r.status in BLOCKED_STATUS or r.status < 400:  # refused, or a stub (paywall / consent wall)
+            try:
+                r2 = f.get(url, purpose=f"{purpose} (retry with a browser-like user agent)", headers=BROWSER_HEADERS,
+                           retries=0)
+                if r2.status < 400 and len(r2.text) > 400:
+                    return r2, "live"
+            except (FetchRefused, OSError):
+                pass
     except GuardrailError:
         raise
     except (FetchRefused, OSError) as e:
@@ -36,6 +60,11 @@ def fetch_with_archive(f: Fetcher, url: str, purpose: str = "") -> tuple[Respons
                 return r, "wayback"
         except (FetchRefused, OSError):
             pass
+    if live in GONE_STATUS:
+        return None, "gone"
+    if live is not None and (live in BLOCKED_STATUS or live < 400):
+        f.last_blocked_status = live
+        return None, "blocked"
     return None, "unreachable"
 
 
@@ -64,10 +93,19 @@ def ingest_url(case, f: Fetcher, llm, url: str, parent_id: str, found_by: str,
     stats["how"] = how
     parent = case.leads[parent_id]
     if r is None:
-        doc = into or case.add_lead(lead_type, f"Unreachable source: {title_hint or url}", [parent_id],
+        label = {"gone": "Gone (HTTP 404/410)", "blocked": "Blocked or paywalled (retry)"}.get(how, "Unreachable (retry)")
+        doc = into or case.add_lead(lead_type, f"{label}: {title_hint or url}", [parent_id],
                                     source_url=url, found_by=found_by, confidence=0.1)
-        doc.notes = (doc.notes + " | " if doc.notes else "") + "live and archived fetch failed"
-        doc.status = "dead"
+        if how == "gone":  # only a missing page (404 / 410) with no archived copy is a dead end
+            doc.notes = (doc.notes + " | " if doc.notes else "") + "page gone (404/410) and no archived copy"
+            doc.status = "dead"
+        else:
+            st = getattr(f, "last_blocked_status", None) if how == "blocked" else None
+            doc.notes = (doc.notes + " | " if doc.notes else "") + (
+                f"{BLOCKED_NOTE} (HTTP {st}; browser-like retry and archive.org failed)" if how == "blocked"
+                else "unreachable – retry (network error, robots.txt or server error; archive.org failed)")
+            if doc.status == "dead":
+                doc.status = "open"
         stats["doc"] = doc
         return stats
     names = subject_names(case)
@@ -129,7 +167,7 @@ def corroborate_all(case) -> int:
     Adds corroboration evidence when another independent source contains the same facts."""
     texts = {}
     excluded = {e.raw_file for e in case.evidence
-                if e.lead_id in case.leads and case.leads[e.lead_id].status in ("namesake?", "dead")
+                if e.lead_id in case.leads and case.leads[e.lead_id].status in ("not-subject", "dead")
                 and case.leads[e.lead_id].type in ("document", "mention")}
     for e in case.evidence:
         if e.raw_file and e.raw_sha256 and e.raw_file not in texts and e.raw_file not in excluded:
@@ -139,7 +177,7 @@ def corroborate_all(case) -> int:
                                      p.read_text(encoding="utf-8", errors="replace").split("\n---\n", 1)[-1])
     added = 0
     for lead in list(case.leads.values()):
-        if lead.type != "claim" or lead.status in ("verified", "dead"):
+        if lead.type != "claim" or lead.status in ("verified", "dead", "not-subject"):
             continue
         own = registered_domain(lead.source_url) if lead.source_url else ""
         for raw_file, (url, tier, sha, ts, text) in texts.items():
