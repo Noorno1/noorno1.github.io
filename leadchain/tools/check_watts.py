@@ -28,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import identity  # noqa: E402
-from store import Case, is_auto  # noqa: E402
+from store import Case, is_auto, ref_id  # noqa: E402
 
 DEFAULT_KEY = ROOT / "tests" / "fixtures" / "watts_answer_key.json"
 TARGET = 0.95
@@ -126,7 +126,7 @@ def evaluate(c, key: dict, pdf_text: str | None = None) -> dict:
     # namesakes from the key must be kept and labelled
     namesakes = []
     for ns in key["namesakes"]:
-        hits = [l for l in c.leads.values() if ns["match"] in _text(l)]
+        hits = [l for l in c.leads.values() if ns["match"] in _text(l) or ref_id(ns["match"]) in (l.notes or "")]
         for l in hits:
             namesakes.append((l, l.status, identity.rejection_reason(l.notes)))
         if not hits:

@@ -36,6 +36,24 @@ TYPES = {"person", "account", "post", "mention", "document", "media", "place", "
 STATUSES = {"open", "expanding", "verified", "dead", "needs-public-confirm", "namesake?", "not-subject"}
 # "namesake?" = possible namesake (name + at most one anchor); "not-subject" = rejected by a hard contradiction
 NAMESAKE_LABEL = "namesake – not the subject"
+# identifiers in a rejected namesake's record (BOP register numbers, case numbers): kept only as hashes
+SEAL_ID_RE = re.compile(r"\b\d{5}-\d{3}\b|\b\d{2,4}-?[A-Z]{2,3}-?\d{2,7}\b")
+
+
+def ref_id(identifier: str) -> str:
+    """Hash of an identifier of a rejected namesake's record (lets the answer key find it without printing it)."""
+    import hashlib
+    return hashlib.sha256(("leadchain:id:" + "".join(identifier.split()).upper()).encode()).hexdigest()[:12]
+
+
+def scrub_reason(reason: str) -> str:
+    """A rejection reason without the other person's data (age, release date, middle initial, other numbers)."""
+    r = re.sub(r"\bage \d+\b", "age", reason or "")
+    r = re.sub(r"\s*\((?:would be|the date of birth gives)[^)]*\)", "", r)
+    r = re.sub(r"\brelease date [^,;]+", "a release date", r)
+    r = re.sub(r"different middle initial \([^)]*\)", "different middle initial", r)
+    r = re.sub(r"(?<![\w-])\d[\d/.:-]*", "…", r)
+    return " ".join(r.split())
 # automated subject searches whose hits must pass the identity gate (crime profile)
 AUTO_SOURCES = ("record:", "courtlistener", "fbi", "interpol", "un-sanctions", "uk-caselaw", "doj", "ddg", "gdelt",
                 "news", "rss", "wikipedia", "wikidata", "wayback", "internet-archive", "chronicling-america", "commons",
@@ -213,6 +231,7 @@ class Case:
     def save(self, recompute: bool = True):
         if recompute:
             self.recompute_statuses()
+        self._seal_rejected()
         if self.meta.get("redact_hashes"):  # names found on later pages: redact them in earlier leads too
             for lead in self.leads.values():
                 lead.summary, lead.notes = self.redact_output(lead.summary), self.redact_output(lead.notes)
@@ -226,6 +245,26 @@ class Case:
         safe_write(self.leads_path, self._csv(LEAD_COLUMNS, rows))
         safe_write(self.evidence_path, self._csv(EVIDENCE_COLUMNS, [asdict(e) for e in self.evidence]))
         safe_write(self.meta_path, json.dumps(self.meta, indent=2))
+
+    def _seal_rejected(self):
+        """A namesake rejected as not the subject is somebody else: keep a count and the reason, withhold the rest
+        (name details, age, register number, facility, release date, page title, quotes). Identifiers are kept only
+        as hashes (ids=), the summary only as a reference."""
+        import hashlib
+        import identity
+        for lead in self.leads.values():
+            if lead.status != "not-subject" or "sealed=" in (lead.notes or ""):
+                continue
+            quotes = " ".join(e.quote or "" for e in self.evidence_for(lead.lead_id))
+            reason = scrub_reason(identity.rejection_reason(lead.notes)) or "contradiction"
+            ids = sorted({ref_id(m.group(0)) for m in SEAL_ID_RE.finditer(f"{lead.summary} {lead.notes} {quotes}")})
+            ref = hashlib.sha256(f"leadchain:{lead.summary}|{lead.source_url}".encode()).hexdigest()[:12]
+            dom = registered_domain(lead.source_url) if lead.source_url.startswith("http") else "source"
+            lead.summary = f"Rejected record from {dom}: {NAMESAKE_LABEL} (details withheld; ref {ref})"
+            lead.notes = (f"identity=mismatch (full name, {reason}); rejected={reason}; sealed={ref}"
+                          + (f"; ids={','.join(ids)}" if ids else ""))
+            for e in self.evidence_for(lead.lead_id):
+                e.quote = f"[withheld: rejected namesake, ref {ref}]"
 
     # -- properties
     @property
@@ -546,6 +585,7 @@ class Case:
                     if "tier=T2 by agreement" not in lead.notes:
                         lead.notes += "; tier=T2 by agreement"
         self._promote_pages_by_agreement()
+        self._seal_rejected()  # before any output is built from the leads
 
     def _promote_pages_by_agreement(self):
         """An established-news or official page that was only a possible match (or unconfirmed) is verified when two

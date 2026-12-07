@@ -171,12 +171,16 @@ class TestNamesakesKeptAndLabelled(unittest.TestCase):
         c.save()
         text = report.build(c)
         sec = text.split("## Namesakes – not the subject (rejected)")[1].split("## Dead ends")[0]
-        self.assertIn("77281-510", sec)
+        # retest 3: the row keeps the label and the reason; the other person's data is withheld (hashed)
+        self.assertIn("details withheld", sec)
         self.assertIn(NAMESAKE_LABEL, sec)
         self.assertIn("reason: federal custody", sec)
-        self.assertNotIn("77281-510", text.split("## Channel-safe facts")[1].split("## Timeline")[0])
+        for other in ("77281-510", "Yazoo", "10/15/2025", "age " + L0014["age"]):
+            self.assertNotIn(other, text, other)
         sheet = crimerecord.write_sheet(c).read_text()
-        self.assertIn("77281-510", sheet.split("## Namesakes – not the subject (rejected)")[1])
+        rej = sheet.split("## Namesakes – not the subject (rejected)")[1]
+        self.assertIn("details withheld", rej)
+        self.assertNotIn("77281-510", sheet)
 
 
 if __name__ == "__main__":

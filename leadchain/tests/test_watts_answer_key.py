@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import check_watts  # noqa: E402
 import config  # noqa: E402
 import watts_sim  # noqa: E402
+from store import ref_id  # noqa: E402
 
 KEY = json.loads(check_watts.DEFAULT_KEY.read_text())
 
@@ -61,7 +62,7 @@ class WattsAnswerKey(unittest.TestCase):
         self.assertEqual(self.failed(res), [])
 
     def test_bop_77281_510_is_labelled_namesake_with_reason(self):
-        bop = [l for l in self.case.leads.values() if "77281-510" in f"{l.summary} {l.notes}"]
+        bop = [l for l in self.case.leads.values() if ref_id("77281-510") in l.notes]
         self.assertTrue(bop)
         for l in bop:
             self.assertEqual(l.status, "not-subject")
@@ -133,7 +134,7 @@ class WattsAnswerKey(unittest.TestCase):
 
     def test_unlabelled_namesake_fails(self):
         c = self.case
-        bop = next(l for l in c.leads.values() if "77281-510" in f"{l.summary} {l.notes}")
+        bop = next(l for l in c.leads.values() if ref_id("77281-510") in l.notes)
         old = bop.status
         bop.status = "open"
         self.addCleanup(setattr, bop, "status", old)
