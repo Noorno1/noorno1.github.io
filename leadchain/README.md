@@ -267,9 +267,13 @@ cd ~/HermesOps/crime-research/leadchain
 ./lc lookup --name "Christopher Watts" --alias "Chris Watts" --alias "Christopher Lee Watts" \
     --dob 1985-05-16 --location "Frederick, Colorado"    # add --no-llm to skip Qwen
 .venv/bin/python tools/check_watts.py christopher-watts-record   # PASS/FAIL against tests/fixtures/watts_answer_key.json
+.venv/bin/python tools/check_watts.py --replay christopher-watts-record   # current code over the saved pages
+.venv/bin/python tools/save_fixtures.py --case christopher-watts-record   # real pages -> tests/fixtures/live/
 .venv/bin/python tools/watts_offline_rerun.py                    # offline simulation -> WATTS-RERUN.md
 open cases/christopher-watts-record/dossier.pdf
 ```
+
+`./lc lookup` exits with code 4, and prints a WARNING, when nothing was verified although identity-matched leads exist. Every fetched page also keeps a redacted, compressed HTML copy in `raw/html/` for `--replay` and the fixtures.
 
 `check_watts.py` fails on a wrong-person record (such as BOP 77281-510), an unlabelled namesake, a wrong event label or date, a missing key fact, a skipped DOC or docket step, fewer than 95% of verified leads correct, or a redaction leak. `--structure-only` runs only the structural checks. See `CHANGELOG.md`.
 

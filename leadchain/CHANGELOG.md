@@ -1,5 +1,91 @@
 # LeadChain changelog
 
+## 2026-12-07 (retest 3): the live run verified nothing; three fixes
+
+Live retest 3 verified 0 leads (48 before). Item 1 below caused it. The fixes from the previous round
+(BOP wrong person, event labels, namesake labelling, check_watts, redaction scan) were left as they were.
+There are still no new paid APIs, models or LLMs, and `llm.py` is unchanged.
+
+### 1. The extractor returned no text on real pages (NZ Herald 0 chars, CBS 0, Denver7 22)
+- `net.html_to_text` now builds a tree first and closes tags the way a browser does: an open `<p>` closes
+  before a new block, an end tag closes the nearest matching open tag, stray end tags are ignored, and an
+  unterminated `<head>` or `<title>` ends at the first body tag. Before, a flagged wrapper whose depth
+  counter never returned to zero held back the rest of the page. Recent Python releases also parse
+  `iframe`, `xmp`, `noembed`, `noframes` and `textarea` as raw text, so one unclosed `<iframe>` swallowed
+  the page. LeadChain now parses them as ordinary, skipped elements.
+- The navigation filter matches only whole class tokens or ids, such as `share-bar`, `related-stories`,
+  `c-social-share` and `read-more`. It never drops a block that holds `<article>`, `<main>`,
+  `[itemprop=articleBody]` or more than 600 characters of paragraph text. `<nav>`, `<aside>` and
+  `<footer>` are still always dropped unless they hold the article.
+- If the result is under 400 characters, LeadChain falls back to, in order:
+  1. the unfiltered paragraph text, when the page has more than 5 KB of `<p>` text;
+  2. the JSON-LD `articleBody`;
+  3. the whole page.
+- In `ingest.fetch_with_archive`, an HTTP 200 page with little text is now `live-short`, with the note
+  "extractor returned no text". It is never reported as "blocked/paywalled" or marked dead.
+- Every fetched page now also keeps a redacted, compressed HTML copy in `raw/html/`, with script bodies
+  emptied. `tools/save_fixtures.py` copies the real pages from a live case into `tests/fixtures/live/`.
+  The extractor test checks each of them for more than 3,000 characters containing "Watts".
+- **Not done here:** this container cannot reach nzherald.co.nz, cbsnews.com, thedenverchannel.com,
+  people.com or news24.com, and the request to allow them was rejected. So `tests/fixtures/pages/` holds
+  *reconstructed* pages: their structure is modelled on each site, the text was written for the test,
+  and `make_pages.py` generates them. Each one reproduces the failure (the previous extractor gives 0
+  characters on all five). The real pages still need saving on the Mac (see below).
+
+### 2. The live path now verifies and learns
+- `crimerecord.refresh_identity` re-assesses every saved page against the case facts learned so far.
+  The Wikipedia article (matched on date of birth plus Frederick) seeds the facility, custody state,
+  sentence, court, judge and case number. A page that becomes a match then gives up its events and
+  teaches its own facts, and this repeats until nothing changes. It runs before and after the BOP, DOC
+  and docket steps. Pages where the name was not found in full are re-assessed too.
+- The custody state is now also read from a state named after the facility ("Dodge Correctional
+  Institution … Wisconsin"). The Wisconsin DOC lookup runs for the custody state, and the court-docket
+  step runs for the case state.
+- The counters now say what was searched: `custody {states_searched, links_added}` and
+  `docket {state, case_numbers, links_added}`. Before, they counted only new link leads, which is why
+  they read 0.
+- If nothing is verified but identity-matched leads exist, the record sheet shows a **WARNING** and
+  `./lc lookup` exits with code 4. The sheet status reads "Matched but unverified" instead of "No matched
+  record found".
+- `tools/check_watts.py --replay CASE_DIR` re-runs the current code over the pages a live case saved
+  (`raw/`, `raw/html/`, and the logged statuses), offline, and then checks the answer key. A good capture
+  passes; a capture of empty pages fails.
+- The simulation (`tests/watts_sim.py`) now serves its news pages in the markup that defeated the old
+  extractor, and runs with trafilatura switched off. The previous code now FAILs it with 0 verified, the
+  same as live; this code passes. `Fetcher.use_trafilatura` is the switch.
+
+### 3. Output quality
+- An adult victim is now `[victim]`. A son or daughter is `[child]` only with a sign of age (an age under
+  18, or words like "young" or "baby"), so "Frank Rzucek … his daughter Shanann" no longer makes
+  Shanann a child. The stronger label wins (child, then victim, then relative, then witness), and a whole
+  name becomes one token: "born May 16, 1985 and [victim] (January 10, 1984 …".
+- Rejected namesake rows keep their label, their count and a cleaned reason. The other person's age,
+  register number, facility, release date, page title and quotes are withheld everywhere: CSVs, report,
+  record sheet, graph and PDF. Identifiers are stored only as hashes (`ids=`), so `check_watts` can still
+  find BOP 77281-510.
+- Names written as one word ("#ChrisWatts") count as the alias. A surname plus one strong anchor makes a
+  possible match; a surname plus two makes a match. A fetched (HTTP 200) page that does not name the
+  subject is `unconfirmed` and stays open, never dead.
+
+### Tests
+- 155 → 188 tests, all passing (1 skipped until real pages are saved in `tests/fixtures/live/`).
+- New test files: `test_retest3_extractor.py`, `test_retest3_live_path.py` and `test_retest3_output.py`.
+- Old assertions changed:
+  - `test_identity.py`: "Mr Watts was arrested in Frederick" is now `namesake?`, where it was `mismatch`
+    (surname plus one anchor). With no anchor it is still `mismatch` / `unconfirmed`.
+  - `test_bug1_identity.py`: the namesake section must no longer show "77281-510" (it used to require it).
+  - `test_watts_answer_key.py`: finds the BOP row by its hashed register number.
+
+### Live acceptance (on the Mac)
+```
+./lc lookup --name "Christopher Watts" --alias "Chris Watts" --alias "Christopher Lee Watts" \
+    --dob 1985-05-16 --location "Frederick, Colorado"
+.venv/bin/python tools/check_watts.py                       # live case against the answer key
+.venv/bin/python tools/check_watts.py --replay christopher-watts-record   # current code over the saved pages
+.venv/bin/python tools/save_fixtures.py --case christopher-watts-record   # real pages -> tests/fixtures/live/
+.venv/bin/python -m unittest tests.test_retest3_extractor
+```
+
 ## 2026-12-07: fixes from the Watts verification review
 
 The review's live run gave 48 verified leads: 36 correct (75%), 11 wrong (including 1 wrong-person record)

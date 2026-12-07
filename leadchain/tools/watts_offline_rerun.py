@@ -34,6 +34,13 @@ def _short(s: str, n: int = 110) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+# the previous code (the live retest-3 version) on this simulated network, trafilatura blocked:
+# .venv/bin/python tools/compare_versions.py <worktree of OLD_COMMIT>/leadchain
+OLD_COMMIT = "3bb5f4f"
+OLD_SIM = {"verified": 0, "leads": 41, "html_pages_saved": 12, "pages_with_text": 1, "correct": 0,
+           "check_watts": "FAIL (key facts missing)"}
+
+
 def build(out: Path) -> int:
     key = json.loads(check_watts.DEFAULT_KEY.read_text())
     with tempfile.TemporaryDirectory() as tmp, mock.patch.object(config, "CASES_DIR", Path(tmp)):
@@ -47,6 +54,12 @@ def build(out: Path) -> int:
         archived = [l for l in leads if "wayback" in (l.notes or "") or "web.archive.org" in (l.source_url or "")]
         dead = [l for l in leads if l.status == "dead"]
         agreed = [l for l in ver if "verified by agreement" in (l.notes or "")]
+        saved = {"html": 0, "with_text": 0}
+        for p in (c.dir / "raw").glob("*.txt"):
+            head, _, body = p.read_text(errors="replace").partition("\n---\n")
+            if "CONTENT_TYPE: text/html" in head:
+                saved["html"] += 1
+                saved["with_text"] += len(body.split("=== MAIN ARTICLE TEXT ===")[0].strip()) >= 400
         lines = [
             "# Watts rerun: OFFLINE SIMULATION",
             "",
@@ -56,22 +69,31 @@ def build(out: Path) -> int:
             "> pipeline ran against `tests/watts_sim.py`, a simulated network of test pages that reproduces the",
             "> failures in the review: the BOP namesake 77281-510, a CourtListener Ohio namesake, 402/403/406/429",
             "> responses, 404/410 pages, a \"Read more\" related-stories list, \"wanted to\", a pre-plea \"convicted\",",
-            "> \"could face\", and the victims' relatives' names. The local LLM was off, so the summary is the",
-            "> plain-code timeline. Repeat the run live on the Mac with the commands at the end.",
+            "> \"could face\", the victims' relatives' names, and (retest 3) news pages in hostile markup. The local",
+            "> LLM was off, so the summary is the plain-code timeline.",
+            "> Repeat the run live on the Mac with the commands at the end.",
             "",
-            "## Headline",
+            "## Before and after",
             "",
-            "| | Before (live review) | This rerun (simulated) |",
-            "|---|---|---|",
-            f"| Verified leads | 48 | {res['verified']} |",
-            f"| Verified leads matching the answer key | 36 (75%) | {res['correct']} ({res['pct']:.0%}) |",
-            f"| Wrong (including wrong person) | 11 | {len(res['wrong'])} |",
-            f"| Wrong-person records verified | 1 (BOP 77281-510) | "
+            "The simulated news pages use the markup that defeated the previous extractor (a site wrapper whose",
+            "class contains \"nav\", paywall/subscribe and share wrappers, an unclosed share bar, unclosed tags), and",
+            "trafilatura is switched off, so the built-in extractor alone has to carry the run.",
+            "",
+            "| | Live review (round 2) | Live retest 3 (previous code) | Previous code, simulated | This code, simulated |",
+            "|---|---|---|---|---|",
+            f"| Verified leads | 48 | 0 | {OLD_SIM['verified']} | {res['verified']} |",
+            f"| Verified leads matching the answer key | 36 (75%) | 0 | {OLD_SIM['correct']} | {res['correct']} ({res['pct']:.0%}) |",
+            f"| Wrong (including wrong person) | 11 | 0 | 0 | {len(res['wrong'])} |",
+            f"| Wrong-person records verified | 1 (BOP 77281-510) | 0 | 0 | "
             f"{sum(1 for v in res['wrong'].values() if any(x.startswith('wrong person') for x in v))} |",
-            f"| Total leads | 129 | {len(leads)} |",
+            f"| Saved HTML pages that gave text (≥ 400 chars) | – | NZ Herald 0, CBS 0, Denver7 22 chars | "
+            f"{OLD_SIM['pages_with_text']} of {OLD_SIM['html_pages_saved']} | {saved['with_text']} of {saved['html']} |",
+            f"| Total leads | 129 | – | {OLD_SIM['leads']} | {len(leads)} |",
+            f"| check_watts | passed wrongly | – | {OLD_SIM['check_watts']} | {'PASS' if all(x[1] for x in res['checks']) else 'FAIL'} |",
             "",
-            "The simulated network is smaller than the live web, so the totals are not comparable with the",
-            "review. What matters is the share of verified leads that are correct.",
+            f"\"Previous code, simulated\" was measured with `tools/compare_versions.py` against commit {OLD_COMMIT}. The",
+            "simulated network is smaller than the live web, so totals are not comparable with the live runs; the",
+            "share of verified leads that are correct, and whether the run verifies at all, are what matter.",
             "",
             "Leads by status: " + ", ".join(f"{k} {v}" for k, v in sorted(status.items())) + ".",
             "",
