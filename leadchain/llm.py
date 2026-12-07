@@ -45,6 +45,18 @@ class LLM:
         self.calls = 0
         self.no_think = config.LLM_NO_THINK
         self.ready = not enabled or not config.LLM_WAIT_SCRIPT  # waiter runs once, before the first request
+        self.tape_case = None   # retest 5, F5: a live lookup records every answer (redacted) for an exact replay
+
+    def start_tape(self, case) -> None:
+        """Record every answer of this run to the case's raw/tape/llm.jsonl (an earlier run's tape is kept)."""
+        d = case.raw_dir / "tape"
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / "llm.jsonl"
+        if p.exists() and p.stat().st_size:
+            from store import now_iso
+            p.rename(d / f"llm-{now_iso().replace(':', '').replace('-', '')}.jsonl")
+        p.write_text("", encoding="utf-8")
+        self.tape_case = case
 
     def wait_until_ready(self) -> None:
         """Run the wait script once (up to max_wait); a non-zero exit is a loud failure."""
@@ -130,7 +142,13 @@ class LLM:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         out = self._post(payload)
         self.calls += 1
-        return message_text(out)
+        text = message_text(out)
+        if self.tape_case is not None:
+            from store import safe_append
+            c = self.tape_case
+            safe_append(c.raw_dir / "tape" / "llm.jsonl", json.dumps(
+                {"key": tape_key(c, system, user), "answer": c.clean(text)}, sort_keys=True))
+        return text
 
     def health(self) -> None:
         """Fail loudly now rather than mid-run."""
@@ -162,6 +180,61 @@ class LLM:
                         "Do not include addresses, phone numbers or emails.", text[:6000])
         words = out.split()
         return " ".join(words[:max_words + 10]) + ("…" if len(words) > max_words + 10 else "")
+
+
+def tape_key(case, system: str, user: str) -> str:
+    """The replay key of a prompt: the redacted prompt, spaces collapsed, cut to its first 2000 characters. A live
+    prompt is built from the page as fetched, a replayed one from the redacted copy; both redact to the same text,
+    and callers cut the passage at a length that redaction shifts, so only the start is compared. Answers to the same
+    key are replayed in the order they were given."""
+    import hashlib
+    t = " ".join(f"{case.clean(system)}\n{case.clean(user[:12000])}".split())[:2000]
+    return hashlib.sha256(t.encode("utf-8")).hexdigest()
+
+
+class ReplayLLM(LLM):
+    """Answers from a live run's tape (raw/tape/llm.jsonl): the same answers, in the same order, for the same
+    prompts. A prompt the live run never asked (the code changed) gets the heuristic answer and is counted."""
+
+    def __init__(self, case, tape_path):
+        super().__init__(enabled=True, max_wait=0)
+        self.ready = True
+        self.case = case
+        self.answers: dict[str, list[str]] = {}
+        self.misses = 0
+        self.hits = 0
+        from pathlib import Path
+        tp = Path(tape_path)
+        for line in (tp.read_text(encoding="utf-8").splitlines() if tp.exists() else []):
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            self.answers.setdefault(e["key"], []).append(e["answer"])
+
+    def chat(self, system: str, user: str, max_tokens: int | None = None) -> str:
+        q = self.answers.get(tape_key(self.case, system, user))
+        if not q:
+            self.misses += 1
+            raise LLMUnavailable("not on the replay tape")
+        self.hits += 1
+        self.calls += 1
+        return q.pop(0) if len(q) > 1 else q[0]
+
+    def health(self) -> None:
+        return None
+
+    def judge(self, subject: str, context: str, passage: str) -> tuple[bool, float, str]:
+        try:
+            return super().judge(subject, context, passage)
+        except LLMUnavailable:
+            return heuristic_relevance(subject, passage)
+
+    def summarise(self, text: str, max_words: int = 40) -> str:
+        try:
+            return super().summarise(text, max_words)
+        except LLMUnavailable:
+            return heuristic_summary(text, max_words)
 
 
 def message_text(out: dict) -> str:

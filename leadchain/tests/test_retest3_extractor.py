@@ -53,7 +53,7 @@ class TestRealSitePages(unittest.TestCase):
                 self.assertNotIn("Section 3", text, p.name)             # the menus are dropped
 
     def test_saved_live_pages(self):
-        pages = sorted(LIVE.glob("*.html*")) if LIVE.exists() else []
+        pages = sorted(LIVE.glob("*.html.gz")) if LIVE.exists() else []
         if not pages:
             self.skipTest("no saved live pages yet: run tools/save_fixtures.py on a live case folder")
         for p in pages:

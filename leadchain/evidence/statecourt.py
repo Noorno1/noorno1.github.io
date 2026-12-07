@@ -22,6 +22,18 @@ COURT_ISSUED = re.compile(r"(?i)\b(order|judgment|judgement|sentenc|mittimus|reg
                           r"decision|findings|verdict)\b")
 
 
+def courtlistable(docs: list[dict]) -> list[dict]:
+    """One entry per case folder that listed documents: case number, court, folder prefix, document count."""
+    out: dict[str, dict] = {}
+    for d in docs:
+        if "/caseofinterest/" not in d["url"]:
+            continue
+        prefix = d["url"].split("://", 1)[-1].rsplit("/", 1)[0] + "/"
+        e = out.setdefault(prefix, {"case_number": d["case_number"], "court": d["court"], "prefix": prefix, "n": 0})
+        e["n"] += 1
+    return list(out.values())
+
+
 class StateCourt(Adapter):
     name = "statecourt"
 
@@ -49,6 +61,16 @@ class StateCourt(Adapter):
             self.result.manual.append(f"Colorado Judicial Branch, case {fo['case_number']} ({fo['court']}): the "
                                       f"full register of actions is not online for free; ask the clerk "
                                       f"(Colorado Criminal Justice Records Act) — see the request drafts")
+        for fo in courtlistable(docs):
+            # the court's own case folder: the docket page of the case of interest (court-filed, listed by the court
+            # under the case number, so anchored by case number + court)
+            self.add(Item("docket", f"Case {fo['case_number']}, {fo['court']}: the court's case-of-interest document "
+                                    f"folder ({fo['n']} document(s) listed)",
+                          "https://" + fo["prefix"], "Colorado Judicial Branch", "statecourt",
+                          agency_or_court=fo["court"], case_number=fo["case_number"], file_type="html",
+                          public_record_status="court-filed", licence="unknown",
+                          use_notes="court docket folder (the court's own listing); archived index of the folder",
+                          found_by="evidence:statecourt"))
         for d in docs:
             issued = bool(COURT_ISSUED.search(d["title"]))
             self.add(Item(d["kind"] if d["kind"] in ("filing", "affidavit", "autopsy", "press") else "filing",

@@ -155,6 +155,7 @@ _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # set by Dossier.write: the case's output redaction pass, and the text drawn into the PDF (for the final scan)
 _REDACT = None
 LAST_TEXT: list[str] = []
+LAST_CASE: str = ""  # the case folder LAST_TEXT belongs to (the final scan ignores another case's text)
 
 
 def t(s) -> str:
@@ -1263,6 +1264,8 @@ class Dossier:
         self._fw = doc.width - 12  # frame padding
         _REDACT = self.case.redact_output
         LAST_TEXT.clear()
+        global LAST_CASE
+        LAST_CASE = str(self.case.dir)
         try:
             doc.multiBuild(self.story(), canvasmaker=_NumberedCanvas)
         finally:

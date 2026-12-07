@@ -63,6 +63,10 @@ class FetchRefused(RuntimeError):
     """robots.txt or a guardrail refused the request."""
 
 
+# A PDF replayed from a tape: its text layer (the PDF itself is not kept: it cannot be redacted)
+PDF_TEXT_CTYPE = "application/x-leadchain-pdf-text"
+
+
 @dataclass
 class Response:
     url: str
@@ -441,6 +445,47 @@ class Fetcher:
             urllib.request.ProxyHandler(), urllib.request.HTTPSHandler(context=ctx))
         if not self.log_path.exists():
             safe_append(self.log_path, "timestamp\tmethod\tstatus\tbytes\tsha256\turl\tnote")
+        # retest 5, F5: the replay tape. A live lookup records every answer it got (redacted), every error and every
+        # refusal, in order, so tools/check_watts.py --replay sees exactly what the live run saw
+        self.tape = False
+        self.before_request = None   # replay hook: (url, purpose) -> raises FetchRefused where the live run was refused
+
+    # ---------------------------------------------------------------- replay tape
+    def start_tape(self):
+        """Record this run's answers to raw/tape/index.jsonl (an earlier run's tape is kept under another name)."""
+        d = self.case.raw_dir / "tape"
+        d.mkdir(parents=True, exist_ok=True)
+        idx = d / "index.jsonl"
+        if idx.exists() and idx.stat().st_size:
+            idx.rename(d / f"index-{now_iso().replace(':', '').replace('-', '')}.jsonl")
+        idx.write_text("", encoding="utf-8")
+        self.tape = True
+
+    def _tape(self, url: str, **entry):
+        if not self.tape:
+            return
+        import json as _json
+        d = self.case.raw_dir / "tape"
+        body = entry.pop("body", None)
+        ctype = entry.get("ctype", "") or ""
+        if body:
+            sha = hashlib.sha256(body).hexdigest()
+            low = ctype.lower()
+            out, kind = None, ""
+            if "pdf" in low or body[:5] == b"%PDF-":
+                out, entry["ctype"] = self.case.clean(pdf_text(body)).encode("utf-8"), PDF_TEXT_CTYPE
+            elif low.startswith("image/"):
+                entry["media"] = f"media/{sha[:16]}"  # collect_photos keeps the image there; never copied here
+            elif "html" in low or body[:200].lstrip().lower().startswith((b"<!doctype html", b"<html")):
+                out = redact_html(self.case, body.decode(_charset(ctype), errors="replace")).encode("utf-8")
+            elif any(x in low for x in ("json", "xml", "text", "javascript")) or not low:
+                out = self.case.clean(body.decode(_charset(ctype), errors="replace")).encode("utf-8")
+            if out is not None:
+                name = f"{sha[:16]}.gz"
+                if not (d / name).exists():
+                    (d / name).write_bytes(gzip.compress(out))
+                entry["body"] = name
+        safe_append(d / "index.jsonl", _json.dumps({"url": url, **entry}, sort_keys=True))
 
     # ---------------------------------------------------------------- logging
     def log(self, method, url, status, nbytes=0, sha="", note=""):
@@ -549,10 +594,13 @@ class Fetcher:
         if self.offline:
             self.log("GET", url, "OFFLINE", 0, "", purpose)
             raise FetchRefused("offline mode")
+        if self.before_request is not None:
+            self.before_request(url, purpose)
         if not self.robots_allows(url):
             unreachable = self._robots.get(f"{urllib.parse.urlparse(url).scheme}://{urllib.parse.urlparse(url).netloc}", 0) is None
             self.log("GET", url, "ROBOTS", 0, "", ("host unreachable / robots.txt unavailable, not fetched "
                                                    if unreachable else "disallowed by robots.txt ") + purpose)
+            self._tape(url, refused="robots")
             raise FetchRefused(f"robots.txt disallows {url}")
         host = urllib.parse.urlparse(url).hostname or ""
         cdx = "web.archive.org/cdx/" in url
@@ -573,6 +621,7 @@ class Fetcher:
             retries = 0
         if self.cooling(host):
             self.log("GET", url, "SKIP", 0, "", f"host unavailable (cooling down after repeated refusals) {purpose}")
+            self._tape(url, refused="cooling")
             raise FetchRefused(f"{host} is unavailable for now (rate-limited)")
         attempt = 0
         while True:
@@ -582,6 +631,7 @@ class Fetcher:
                                               else self._raw_get(url, headers))
             except Exception as e:
                 self.log("GET", url, "ERR", 0, "", f"{type(e).__name__}: {e} {purpose}")
+                self._tape(url, error=f"{type(e).__name__}: {e}"[:300])
                 self.errors += 1
                 if cdx:
                     self.cdx_failed += 1
@@ -592,6 +642,7 @@ class Fetcher:
                 raise
             sha = hashlib.sha256(body).hexdigest()
             self.log("GET", url, status, len(body), sha, purpose)
+            self._tape(url, status=status, ctype=ctype, final=final, body=body)
             self.count += 1
             throttled = is_challenge(status, body, host)
             limit = max(retries, 3) if throttled and retries > 0 else retries  # retries=0 (probes): no waiting
@@ -620,12 +671,13 @@ class Fetcher:
                 raise
         if status >= 400:
             return resp
-        is_pdf = "pdf" in ctype.lower() or body[:5] == b"%PDF-"
+        replayed_pdf = ctype == PDF_TEXT_CTYPE  # a replay tape's PDF: the text layer the live run read
+        is_pdf = replayed_pdf or "pdf" in ctype.lower() or body[:5] == b"%PDF-"
         is_html = not is_pdf and ("html" in ctype or body[:200].lstrip().lower().startswith((b"<!doctype html", b"<html")))
         decoded = body.decode(_charset(ctype), errors="replace") if not is_pdf else ""
         main = ""
         if is_pdf:  # court filings, affidavits, press releases: text layer only (scanned pages give none)
-            resp.text = pdf_text(body)
+            resp.text = body.decode("utf-8", errors="replace") if replayed_pdf else pdf_text(body)
             resp.title = urllib.parse.unquote(urllib.parse.urlparse(final).path.rsplit("/", 1)[-1])
             resp.meta = {"_extract": "pdf text layer" if resp.text.strip() else "pdf without a text layer",
                          "file_type": "pdf"}

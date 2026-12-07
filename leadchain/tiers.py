@@ -15,6 +15,8 @@ T1_DOMAINS = {
     "courtlistener.com", "uscourts.gov", "supremecourt.gov", "justice.gov", "fbi.gov", "namus.nij.ojp.gov",
     "ojp.gov", "coloradojudicial.gov", "courts.state.co.us", "weld.gov", "weldgov.com", "colorado.gov",
     "sec.gov", "loc.gov",
+    # US state government portals whose domain is not .gov (official agencies: Florida DOC, courts, clerks)
+    "myflorida.com", "flcourts.org", "flclerks.com", "state.fl.us", "state.co.us", "state.id.us",
     # UK central government (gov.uk itself has no subdomain dot before "gov")
     "gov.uk",
     # international bodies
@@ -50,7 +52,7 @@ T2_DOMAINS = {
     # US
     "nytimes.com", "washingtonpost.com", "wsj.com", "cnn.com", "nbcnews.com", "abcnews.go.com", "cbsnews.com",
     "foxnews.com", "npr.org", "pbs.org", "usatoday.com", "latimes.com", "chicagotribune.com", "denverpost.com",
-    "9news.com", "kdvr.com", "thedenverchannel.com", "greeleytribune.com", "coloradoan.com", "dailycamera.com",
+    "9news.com", "kdvr.com", "thedenverchannel.com", "denver7.com", "greeleytribune.com", "coloradoan.com", "dailycamera.com",
     "cpr.org", "people.com", "time.com", "newsweek.com", "bloomberg.com", "axios.com", "insideedition.com",
     "abc7.com", "nbcsandiego.com", "wral.com", "charlotteobserver.com", "bostonglobe.com", "sfchronicle.com",
     "miamiherald.com", "seattletimes.com", "startribune.com", "nydailynews.com", "courttv.com",
@@ -131,9 +133,33 @@ def _in(host: str, domains: set[str]) -> bool:
     return any(host == d or host.endswith("." + d) for d in domains)
 
 
+# Copies of court and agency documents on free mirrors (retest 6, U1). The text is the court's own (an opinion as
+# published), so it counts as T1, but it is always labelled a copy; a newsroom's upload of a released document is a
+# public-record copy at T2 (anyone can upload: identity still needs two anchors and the original should be checked).
+COPY_RULES = [
+    (re.compile(r"^https?://law\.justia\.com/cases/"), "T1", "copy of court opinion (Justia)"),
+    (re.compile(r"^https?://caselaw\.findlaw\.com/"), "T1", "copy of court opinion (FindLaw)"),
+    (re.compile(r"^https?://(?:www\.)?courtlistener\.com/opinion/"), "T1", "copy of court opinion (CourtListener)"),
+    (re.compile(r"^https?://storage\.courtlistener\.com/recap/"), "T1", "free RECAP copy of a federal court filing"),
+    (re.compile(r"^https?://(?:www\.|assets\.|s3\.)?documentcloud\.org/"), "T2",
+     "public-record copy (DocumentCloud upload: check against the original)"),
+]
+
+
+def copy_label(url: str) -> str:
+    """'copy of court opinion (Justia)' etc. for a document mirror, '' otherwise."""
+    for rx, _, label in COPY_RULES:
+        if rx.search(url or ""):
+            return label
+    return ""
+
+
 def tier_of(url: str) -> str:
     if not url:
         return "T3"
+    for rx, tier, _ in COPY_RULES:
+        if rx.search(url):
+            return tier
     host = host_of(url)
     if host.endswith(".onion") or host.endswith(".i2p"):
         return "T4"

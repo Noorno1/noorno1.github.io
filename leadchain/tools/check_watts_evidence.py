@@ -3,8 +3,8 @@
 `./lc evidence discover christopher-watts-record --budget 40`:
 
   .venv/bin/python tools/check_watts_evidence.py [case-slug]          # the live case
-  .venv/bin/python tools/check_watts_evidence.py --offline             # simulated network (tests/evidence_sim.py),
-                                                                       # or saved real answers if present
+  .venv/bin/python tools/check_watts_evidence.py --offline             # saved real answers if present, else the
+                                                                       # simulated network (--sim / --saved force one)
   .venv/bin/python tools/check_watts_evidence.py [case-slug] --replay  # re-run from the live run's recorded answers
 
 FAIL on any of:
@@ -46,8 +46,8 @@ EXPECTED = [  # (label, test) — what a complete public record would show; repo
     ("Colorado Bureau of Investigation releases",
      lambda i: "Colorado Bureau of Investigation" in f"{i.source_name} {i.agency_or_court}" or "cbi.colorado.gov" in i.url),
     ("Frederick Police Department releases", lambda i: "Frederick" in f"{i.source_name} {i.agency_or_court} {i.title}"),
-    ("Colorado DOC offender search (link)", lambda i: i.kind == "mugshot" and "doc.state.co.us" in i.url),
-    ("Wisconsin DOC offender locator (link)", lambda i: i.kind == "mugshot" and "appsdoc.wi.gov" in i.url),
+    ("Colorado DOC offender search (portal link)", lambda i: i.kind == "portal" and "doc.state.co.us" in i.url),
+    ("Wisconsin DOC offender locator (portal link)", lambda i: i.kind == "portal" and "appsdoc.wi.gov" in i.url),
     ("Official YouTube uploads (agency or court channels)",
      lambda i: i.source_type == "youtube" and i.public_record_status == "agency-released"),
     ("Body-camera footage (any source)", lambda i: i.kind == "bodycam"),
@@ -55,6 +55,44 @@ EXPECTED = [  # (label, test) — what a complete public record would show; repo
     ("Internet Archive items (if any)", lambda i: i.source_type == "archive"),
     ("MuckRock released documents (if any)", lambda i: i.source_type == "muckrock"),
 ]
+
+
+MIN_TYPES = 4
+MIN_PRIMARY = 5
+TEXT_SUFFIXES = (".txt", ".md", ".csv", ".json", ".jsonl", ".html", ".body", ".log", ".gz")
+
+
+def primary_items(matched) -> list:
+    """Official records of the case: court documents and dockets, agency releases and their files, agency uploads,
+    released FOIA files, court documents on the Internet Archive. Not portals, not press copies."""
+    return [i for i in matched if i.kind != "portal" and i.public_record_status in
+            ("court-filed", "agency-released", "public-record") and i.source_type != "press"]
+
+
+def disk_leaks(c) -> list[str]:
+    """Every text file in the case folder (compressed copies too), except unaltered downloaded public records
+    (evidence/raw, evidence-pack/files: kept as published and flagged) and backups."""
+    import gzip
+    import protect
+    hashes = c.meta.get("redact_hashes") or {}
+    plain = [p for p in c.meta.get("protected", []) if p.get("redact_as") or p.get("role")]
+    out = []
+    for p in sorted(c.dir.rglob("*")):
+        rel = str(p.relative_to(c.dir))
+        if not p.is_file() or ".bak-" in rel or not p.name.endswith(TEXT_SUFFIXES):
+            continue
+        if rel.startswith(("evidence/raw/", "evidence-pack/files/")) and not p.name.endswith(".json"):
+            continue
+        try:
+            raw = p.read_bytes()
+            txt = (gzip.decompress(raw) if p.suffix == ".gz" else raw).decode("utf-8", errors="replace")
+        except (OSError, EOFError):
+            continue
+        hits = [m.group(0) for m in re.finditer(r"\b(" + "|".join(PROTECTED) + r")\b", txt)]
+        hits += [st for _, st in protect.scan_hits(txt, hashes, plain, c.subject_names())]
+        if hits:
+            out.append(f"{rel}: {sorted(set(hits))[:3]}")
+    return out
 
 
 def outputs(c) -> dict[str, str]:
@@ -115,6 +153,22 @@ def checks(c) -> tuple[list[tuple[str, bool, str]], dict]:
     out.append(("no token or key in any output", not sec, ", ".join(sec)))
     drafts = [k for k, txt in files.items() if k.startswith("drafts/") and not txt.startswith("DRAFT: not sent")]
     out.append(("every request draft is headed 'DRAFT: not sent'", not drafts, ", ".join(drafts)))
+    # retest 5, G5: the targets
+    types = sorted({i.source_type for i in matched if i.kind != "portal"})
+    out.append((f"at least {MIN_TYPES} source types with identity-matched items", len(types) >= MIN_TYPES,
+                f"{len(types)}: {', '.join(types)}"))
+    prim = primary_items(matched)
+    out.append((f"at least {MIN_PRIMARY} primary items (official court/agency records, not portals or press copies)",
+                len(prim) >= MIN_PRIMARY, f"{len(prim)}: " + ", ".join(i.item_id for i in prim[:12])))
+    from evidence.base import listing_check
+    noisy = [f"{i.item_id} ({why})" for i in items if i.kind != "portal" and i.source_type != "press"
+             for ok, why in [listing_check(c, i)] if not ok and not re.search(
+                 r"attached to the identity-matched page|listed: (?!names the subject but)", i.notes or "")]
+    out.append(("no noise item listed (each names the subject in full plus an anchor of the case)", not noisy,
+                "; ".join(noisy[:8])))
+    disk = disk_leaks(c)
+    out.append(("no protected name anywhere in the case folder on disk (pages, tapes, caches, outputs)", not disk,
+                "; ".join(disk[:8])))
     stats = {"kinds": {}, "sources": {}, "expected_missing": [], "matched": len(matched), "items": len(items),
              "source_status": {n: s["status"] for n, s in ((c.meta.get("evidence") or {}).get("sources") or {}).items()}}
     for i in matched:
@@ -142,7 +196,7 @@ def show(c) -> int:
     return 0 if ok else 1
 
 
-def offline(work: Path | None = None) -> int:
+def offline(work: Path | None = None, saved: bool | None = None) -> int:
     """The Watts case against saved real answers (tests/fixtures/evidence/http, from save_fixtures --evidence on the
     Mac) when present, else against the simulated network (shape-modelled fixtures)."""
     import os
@@ -154,7 +208,11 @@ def offline(work: Path | None = None) -> int:
     with mock.patch.object(config, "CASES_DIR", base):
         c = sim.make_case(base)
         f = sim.fetcher(c)
-        if (SAVED / "index.json").exists():
+        use_saved = (SAVED / "index.json").exists() if saved is None else saved
+        if use_saved and not (SAVED / "index.json").exists():
+            print(f"FAIL: no saved answers in {SAVED}: run tools/save_fixtures.py --case ... --evidence on the Mac")
+            return 2
+        if use_saved:
             print(f"offline: saved real answers from {SAVED}")
             f._raw_get = core.replay_get(SAVED)
         else:
@@ -184,7 +242,7 @@ def replay(slug: str, work: Path | None = None) -> int:
 def main(argv: list[str]) -> int:
     args = [a for a in argv if not a.startswith("--")]
     if "--offline" in argv:
-        return offline()
+        return offline(saved=False if "--sim" in argv else (True if "--saved" in argv else None))
     slug = args[0] if args else "christopher-watts-record"
     try:
         Case(slug)

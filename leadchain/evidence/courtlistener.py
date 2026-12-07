@@ -61,6 +61,15 @@ class CourtListener(Adapter):
             docket_url = SITE + (d.get("docket_absolute_url") or d.get("absolute_url") or "")
             filed = (d.get("dateFiled") or d.get("date_filed") or "")[:10]
             ctx = f"{case_name}. {court}. Docket {docket_no}."
+            # retest 5, G1: a docket is listed only when the case number, the judge or the court ties it to the subject
+            import identity
+            ids = identity.subject_identifiers(self.case)
+            anchored = identity.case_number_in(ids, docket_no) or identity.jurisdiction_in(ids, court) or \
+                any(re.search(r"\b" + re.escape(j) + r"\b", identity.fold(f"{ctx} {d.get('judge') or ''}"))
+                    for j in ids.get("judges") or [])
+            if not anchored:
+                self.result.noise += 1 + len(d.get("recap_documents") or [])
+                continue
             self.add(Item("docket", f"Docket: {case_name} ({court}, {docket_no})", docket_url, "CourtListener",
                           "courtlistener", agency_or_court=court, case_number=docket_no, date_event=filed,
                           public_record_status="court-filed", licence="public-domain",

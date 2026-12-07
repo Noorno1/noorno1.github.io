@@ -72,7 +72,7 @@ class YouTube(Adapter):
         key = config.secret("YOUTUBE_API_KEY")
         if not key:
             self.result.status = "skipped"
-            self.result.reason = "no YOUTUBE_API_KEY in .env: skipped"
+            self.result.reason = "YouTube skipped: no key (no YOUTUBE_API_KEY in leadchain/.env)"
             return
         headers = {"X-Goog-Api-Key": key}
         allow = channels()
@@ -105,7 +105,7 @@ class YouTube(Adapter):
             det = details.get(vid, {})
             desc = (det.get("snippet") or {}).get("description") or sn.get("description", "")
             kind, how = classify(sn.get("title", ""), desc, self.llm)
-            third = ch.get("type") == "third-party-media"
+            third = ch.get("type") in ("third-party-media", "press")  # news channels: link only
             cc = (det.get("status") or {}).get("license") == "creativeCommon"
             if third:
                 status, lic, notes = "copyrighted-third-party", "all-rights-reserved", \

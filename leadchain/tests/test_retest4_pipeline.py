@@ -189,6 +189,10 @@ class TestSheetAndExitCodes(unittest.TestCase):
         self.assertIn("redaction scan: PASS", err.getvalue())  # placeholders alone never fail the scan (exit 3)
 
 
+def read_page(name: str) -> bytes:
+    return (ROOT / "tests" / "fixtures" / "pages" / name).read_bytes()
+
+
 class TestSaveFixtures(unittest.TestCase):
     def setUp(self):
         import save_fixtures
@@ -211,15 +215,31 @@ class TestSaveFixtures(unittest.TestCase):
             saved = self.sf.from_case(self.c.dir, ["thedenverchannel.com", "people.com"])
         self.assertEqual(sorted(p.name for p in saved), ["people.com.html.gz", "thedenverchannel.com.html.gz"])
         self.assertIn("wrote", buf.getvalue())
+        backups = Path(tempfile.mkdtemp())
+        orig = self.sf.BACKUP
+        self.sf.BACKUP = backups
+        self.addCleanup(setattr, self.sf, "BACKUP", orig)
         buf = io.StringIO()
         with redirect_stdout(buf):
             again = self.sf.from_case(self.c.dir, ["people.com"])
         self.assertEqual(again, [])
-        self.assertIn("not overwritten", buf.getvalue())
+        self.assertIn("already up to date", buf.getvalue())
+        # an older, different fixture: kept without --refresh, replaced with it (backup outside tests/)
+        fx = self.out / "people.com.html.gz"
+        fx.write_bytes(gzip.compress(read_page("people.html").replace(b"</body>", b"<p>older copy</p></body>")))
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(self.sf.from_case(self.c.dir, ["people.com"]), [])
+        self.assertIn("not overwritten (use --refresh", buf.getvalue())
         with redirect_stdout(io.StringIO()):
+            refreshed = self.sf.from_case(self.c.dir, ["people.com"], refresh=True)
+        self.assertEqual(len(refreshed), 1)
+        self.assertFalse(list(self.out.glob("*.bak-*")))            # nothing next to the fixtures
+        self.assertTrue(list(backups.rglob("people.com.html.gz.bak-*")))
+        with redirect_stdout(io.StringIO()):
+            fx.write_bytes(b"x")
             forced = self.sf.from_case(self.c.dir, ["people.com"], force=True)
         self.assertEqual(len(forced), 1)
-        self.assertTrue(list(self.out.glob("people.com.html.gz.bak-*")))
 
 
     def test_fixture_without_the_subjects_name_is_replaced(self):

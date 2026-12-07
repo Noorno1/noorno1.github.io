@@ -1,11 +1,24 @@
-state,county,agency,domain,kind,licence,newsroom
-,,Federal Bureau of Investigation,fbi.gov,fbi,us-gov-work,https://www.fbi.gov/news
-,,US Department of Justice,justice.gov,doj,us-gov-work,https://www.justice.gov/news
-CO,,Colorado Bureau of Investigation,cbi.colorado.gov,state-bureau,unknown,https://cbi.colorado.gov/news
-CO,,Colorado Department of Corrections,cdoc.colorado.gov,corrections,unknown,https://cdoc.colorado.gov/
-CO,weld,Weld County (District Attorney and Sheriff),weld.gov,da,unknown,https://www.weld.gov/
-CO,weld,Weld County (former site),weldgov.com,da,unknown,https://www.weldgov.com/
-CO,weld,Weld County Sheriff's Office,weldsheriff.com,sheriff,unknown,https://www.weldsheriff.com/
-CO,weld,Town of Frederick (Frederick Police Department),frederickco.gov,police,unknown,https://www.frederickco.gov/
-CO,,Colorado Judicial Branch,coloradojudicial.gov,court,unknown,https://www.coloradojudicial.gov/
-WI,,Wisconsin Department of Corrections,doc.wi.gov,corrections,unknown,https://doc.wi.gov/
+state,county,agency,domain,kind,licence,newsroom,towns
+,,Federal Bureau of Investigation,fbi.gov,fbi,us-gov-work,https://www.fbi.gov/news,
+,,US Department of Justice,justice.gov,doj,us-gov-work,https://www.justice.gov/news,
+,,Supreme Court of the United States (docket),supremecourt.gov,court,public-domain,https://www.supremecourt.gov/docket/docket.aspx,
+CO,,Colorado Bureau of Investigation,cbi.colorado.gov,state-bureau,unknown,https://cbi.colorado.gov/news,
+CO,,Colorado Department of Corrections,cdoc.colorado.gov,corrections,unknown,https://cdoc.colorado.gov/,
+CO,weld,Weld County (District Attorney and Sheriff),weld.gov,da,unknown,https://www.weld.gov/,
+CO,weld,Weld County (former site),weldgov.com,da,unknown,https://www.weldgov.com/,
+CO,weld,Weld County Sheriff's Office,weldsheriff.com,sheriff,unknown,https://www.weldsheriff.com/,
+CO,weld,Town of Frederick (Frederick Police Department),frederickco.gov,police,unknown,https://www.frederickco.gov/,frederick
+CO,,Colorado Judicial Branch,coloradojudicial.gov,court,unknown,https://www.coloradojudicial.gov/,
+FL,,Florida Department of Corrections,fdc.myflorida.com,corrections,unknown,https://www.fdc.myflorida.com/,
+FL,,Florida Attorney General,myfloridalegal.com,state-bureau,unknown,https://www.myfloridalegal.com/newsrelease,
+FL,palm beach,Palm Beach County State Attorney (15th Circuit),sa15.org,da,unknown,https://www.sa15.org/,
+FL,palm beach,Palm Beach County Sheriff's Office,pbso.org,sheriff,unknown,https://www.pbso.org/,
+FL,palm beach,City of Boynton Beach (Boynton Beach Police Department),boynton-beach.org,police,unknown,https://www.boynton-beach.org/,boynton beach
+ID,,Idaho Department of Correction,idoc.idaho.gov,corrections,unknown,https://www.idoc.idaho.gov/,
+ID,,Idaho Attorney General,ag.idaho.gov,state-bureau,unknown,https://www.ag.idaho.gov/newsroom/,
+ID,,Idaho State Police,isp.idaho.gov,state-bureau,unknown,https://isp.idaho.gov/,
+ID,,Idaho Supreme Court (cases of interest),coi.isc.idaho.gov,court,unknown,https://coi.isc.idaho.gov/,
+ID,latah,Latah County (Prosecuting Attorney and Sheriff),latahcountyid.gov,da,unknown,https://www.latahcountyid.gov/,
+ID,latah,City of Moscow (Moscow Police Department),ci.moscow.id.us,police,unknown,https://www.ci.moscow.id.us/,moscow
+ID,ada,Ada County (courts and prosecutor),adacounty.id.gov,da,unknown,https://adacounty.id.gov/,boise
+WI,,Wisconsin Department of Corrections,doc.wi.gov,corrections,unknown,https://doc.wi.gov/,

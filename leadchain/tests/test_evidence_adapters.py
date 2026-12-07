@@ -59,7 +59,9 @@ class TestStateCourt(Base):
     def test_court_documents(self):
         res = StateCourt(self.c, self.f, budget=5).run()
         self.assertEqual(res.status, "ok")
-        self.assertEqual(len(res.items), 3)
+        self.assertEqual(len(res.items), 4)  # three documents + the court's case folder (docket)
+        folder = next(i for i in res.items if i.kind == "docket")
+        self.assertEqual((folder.case_number, folder.identity_status), ("2018CR2003", "matched"))
         order = self.by_url(res, "Sentencing")
         self.assertEqual((order.kind, order.identity_status, order.public_record_status, order.licence),
                          ("filing", "matched", "court-filed", "public-domain"))
@@ -105,8 +107,11 @@ class TestMugshot(Base):
         urls = {i.url for i in res.items}
         self.assertEqual(urls, {"https://appsdoc.wi.gov/lop/", "https://www.doc.state.co.us/oss/"})
         for i in res.items:
-            self.assertEqual((i.kind, i.identity_status, i.licence), ("mugshot", "matched", "unknown"))
+            # U4 (retest 6): a search form is a portal and its title states only what the page is
+            self.assertEqual((i.kind, i.identity_status, i.licence), ("portal", "matched", "unknown"))
             self.assertIn("legal basis", i.use_notes)
+            self.assertNotIn("Dodge", i.title)
+            self.assertIn("search form", i.title)
         self.assertFalse(any("mugshots.com" in u for u, _ in self.rec.calls))
 
 
@@ -123,10 +128,20 @@ class TestCourtListener(Base):
         url, headers = self.rec.calls[0]
         self.assertNotIn("0123456789abcdef", url)
         self.assertEqual(headers.get("Authorization"), "Token 0123456789abcdef0123456789abcdef01234567")
-        self.assertTrue(res.items)
-        for i in res.items:  # United States v. Christopher Watts, N.D. Ohio: another man
-            self.assertEqual(i.identity_status, "not-subject")
-        doc = next(i for i in res.items if i.kind != "docket")
+        # United States v. Christopher Watts, N.D. Ohio: not anchored by the case number, judge or court -> noise
+        self.assertFalse(res.items)
+        self.assertGreaterEqual(res.noise, 2)
+
+    def test_anchored_docket_listed_and_never_bought(self):
+        import json as _json
+        cl = CourtListener(self.c, self.f, budget=3)
+        cl.parse({"results": [{"caseName": "Watts v. Warden", "court": "Weld County District Court",
+                               "docketNumber": "18CR2003", "docket_absolute_url": "/docket/1/watts/",
+                               "dateFiled": "2019-01-01", "recap_documents": [
+                                   {"description": "Order denying petition", "is_available": False,
+                                    "absolute_url": "/docket/1/2/watts/"}]}]})
+        self.assertTrue(cl.result.items)
+        doc = next(i for i in cl.result.items if i.kind != "docket")
         self.assertNotIn("pacer", doc.url)
         self.assertIn("never bought", doc.use_notes)
 
@@ -188,7 +203,10 @@ class TestArchive(Base):
         order = by[sim.IA_PD]
         self.assertEqual((order.kind, order.licence, order.identity_status), ("filing", "public-domain", "matched"))
         self.assertIn(f"download=https://archive.org/download/{sim.IA_PD}/sentencing-order.pdf", order.notes)
-        self.assertEqual(by["akron-council-minutes-1999"].identity_status, "not-subject")
+        # retest 5, G3: "Christopher Watts, 52, of Akron, Ohio" names the subject's name but no anchor of the case:
+        # noise, counted and never listed
+        self.assertNotIn("akron-council-minutes-1999", by)
+        self.assertGreaterEqual(res.noise, 1)
         self.assertEqual(licence_of("http://creativecommons.org/publicdomain/zero/1.0/"), "cc0")
 
 

@@ -18,7 +18,9 @@ only, already redacted, no request headers, so no token or key) as tests/fixture
 `tools/check_watts_evidence.py --offline` and the tests run on the real answers instead of the simulated ones:
   .venv/bin/python tools/save_fixtures.py --case christopher-watts-record --evidence
 
-An existing fixture is never overwritten unless --force is given (the old file is then kept as *.bak-YYYYMMDD-HHMM).
+An existing fixture is never overwritten unless --force or --refresh is given. --refresh replaces a fixture when the
+case holds a different (newer) copy of the page, unless the new copy is itself unusable (subject's name missing,
+under 3000 characters). Replaced files are kept in fixtures-backup/ (outside tests/, so no test ever reads them).
 --out DIR writes somewhere else than tests/fixtures/live/. Every file written is printed.
 """
 from __future__ import annotations
@@ -81,24 +83,63 @@ def _broken(path: Path) -> bool:
     return SURNAME not in text
 
 
-def _write(src: Path, dest: Path, force: bool) -> bool:
+BACKUP = ROOT / "fixtures-backup"  # outside tests/: tests never glob a backup
+
+
+def backup_fixture(dest: Path) -> Path:
+    """Copy an existing fixture to fixtures-backup/<path under tests/fixtures>.bak-YYYYMMDD-HHMMSS."""
+    try:
+        rel = dest.resolve().relative_to((ROOT / "tests" / "fixtures").resolve())
+    except ValueError:
+        rel = Path(dest.name)
+    bak = BACKUP / rel.parent / (rel.name + ".bak-" + __import__("time").strftime("%Y%m%d-%H%M%S"))
+    bak.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(dest, bak)
+    print(f"  backed up {dest} -> {bak}")
+    return bak
+
+
+def stale(path: Path) -> bool:
+    """A fixture the tests cannot use: unreadable, the subject's name missing (older redactor), or too short."""
+    if _broken(path):
+        return True
+    if not SURNAME:
+        return False
+    from net import html_to_text
+    text = html_to_text(gzip.decompress(path.read_bytes()).decode("utf-8", errors="replace"))[0]
+    return len(text) < 3000 or text.count(SURNAME) < 5
+
+
+def _same(a: Path, b: Path) -> bool:
+    return a.exists() and b.exists() and a.read_bytes() == b.read_bytes()
+
+
+def _write(src: Path, dest: Path, force: bool, refresh: bool = False) -> bool:
     if dest.exists() and not force:
+        if _same(src, dest):
+            print(f"  {dest} is already up to date")
+            return False
         if _broken(dest) and not _broken(src):
             print(f"  {dest} exists but no longer contains the subject's name '{SURNAME}' (saved by an older "
-                  f"version that redacted it): replacing it, old file kept as a backup")
+                  f"version that redacted it): replacing it")
+        elif refresh and not stale(src):
+            print(f"  {dest} differs from the case's copy" + (" and is stale" if stale(dest) else "")
+                  + ": replacing it (--refresh)")
+        elif refresh:
+            print(f"  {dest}: the case's copy is unusable (name missing or too short): kept the existing fixture")
+            return False
         else:
-            print(f"  {dest} exists: not overwritten (use --force to replace it; the old file is kept as a backup)")
+            print(f"  {dest} exists: not overwritten (use --refresh to replace it with the case's newer copy, or "
+                  f"--force; the old file is kept in fixtures-backup/)")
             return False
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
-        bak = dest.with_name(dest.name + ".bak-" + __import__("time").strftime("%Y%m%d-%H%M"))
-        shutil.copy2(dest, bak)
-        print(f"  backed up {dest} -> {bak}")
+        backup_fixture(dest)
     shutil.copy2(src, dest)
     return True
 
 
-def from_case(case_dir: Path, domains: list[str], force: bool = False) -> list[Path]:
+def from_case(case_dir: Path, domains: list[str], force: bool = False, refresh: bool = False) -> list[Path]:
     saved = []
     idx = raw_index(case_dir)
     for d in domains:
@@ -112,13 +153,13 @@ def from_case(case_dir: Path, domains: list[str], force: bool = False) -> list[P
             continue
         best = max(pages, key=lambda x: x["html"].stat().st_size)
         dest = OUT / f"{d}.html.gz"
-        if _write(best["html"], dest, force):
+        if _write(best["html"], dest, force, refresh):
             print(f"  wrote {dest} from {best['url']} ({dest.stat().st_size // 1024} KB compressed)")
             saved.append(dest)
     return saved
 
 
-def from_urls(slug: str, urls: list[str], force: bool = False) -> list[Path]:
+def from_urls(slug: str, urls: list[str], force: bool = False, refresh: bool = False) -> list[Path]:
     from net import Fetcher
     from store import Case
     c = Case(slug)
@@ -130,13 +171,13 @@ def from_urls(slug: str, urls: list[str], force: bool = False) -> list[Path]:
             print(f"  {u}: HTTP {r.status}, not saved")
             continue
         dest = OUT / f"{registered_domain(u)}.html.gz"
-        if _write(c.dir / r.raw["html_file"], dest, force):
+        if _write(c.dir / r.raw["html_file"], dest, force, refresh):
             print(f"  wrote {dest} from {u}; extractor gave {len(r.text)} chars")
             saved.append(dest)
     return saved
 
 
-def evidence_answers(case_dir: Path, out: Path, force: bool = False) -> list[Path]:
+def evidence_answers(case_dir: Path, out: Path, force: bool = False, refresh: bool = False) -> list[Path]:
     """Copy cases/<slug>/evidence/http/ (index.json + *.body) to out. Refuses to overwrite without --force."""
     src = case_dir / "evidence" / "http"
     if not (src / "index.json").exists():
@@ -152,14 +193,15 @@ def evidence_answers(case_dir: Path, out: Path, force: bool = False) -> list[Pat
             print(f"  {p.name}: contains a token-like string: not saved")
             continue
         dest = out / p.name
-        if dest.exists() and not force:
-            print(f"  {dest} exists: not overwritten (use --force to replace it; the old file is kept as a backup)")
+        if dest.exists() and _same(p, dest):
+            continue
+        if dest.exists() and not (force or refresh):
+            print(f"  {dest} exists: not overwritten (use --refresh or --force; the old file is kept in "
+                  f"fixtures-backup/)")
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
         if dest.exists():
-            bak = dest.with_name(dest.name + ".bak-" + __import__("time").strftime("%Y%m%d-%H%M"))
-            shutil.copy2(dest, bak)
-            print(f"  backed up {dest} -> {bak}")
+            backup_fixture(dest)
         shutil.copy2(p, dest)
         print(f"  wrote {dest}")
         saved.append(dest)
@@ -172,7 +214,9 @@ def main(argv=None) -> int:
     ap.add_argument("--domains", nargs="*", default=["nzherald.co.nz", "cbsnews.com", "thedenverchannel.com",
                                                      "people.com", "news24.com"])
     ap.add_argument("--url", nargs="*", default=[])
-    ap.add_argument("--force", action="store_true", help="replace existing fixtures (old files are backed up)")
+    ap.add_argument("--force", action="store_true", help="replace existing fixtures (old files go to fixtures-backup/)")
+    ap.add_argument("--refresh", action="store_true",
+                    help="replace fixtures that differ from the case's newer copy (stale ones), backups outside tests/")
     ap.add_argument("--out", default="", help="write fixtures to this folder instead of tests/fixtures/live/")
     ap.add_argument("--evidence", action="store_true",
                     help="save the last lc evidence run's recorded answers to tests/fixtures/evidence/http/")
@@ -189,13 +233,14 @@ def main(argv=None) -> int:
     if a.evidence:
         out = Path(a.out).expanduser().resolve() if a.out else ROOT / "tests" / "fixtures" / "evidence" / "http"
         print(f"writing evidence fixtures to {out}")
-        saved = evidence_answers(case_dir, out, a.force)
+        saved = evidence_answers(case_dir, out, a.force, a.refresh)
         print(f"{len(saved)} file(s) written")
         return 0 if saved else 1
     global SURNAME
     SURNAME = json.loads((case_dir / "case.json").read_text())["subject"]["name"].split()[-1]
     print(f"writing fixtures to {OUT}")
-    saved = from_urls(a.case, a.url, a.force) if a.url else from_case(case_dir, a.domains, a.force)
+    saved = (from_urls(a.case, a.url, a.force, a.refresh) if a.url else
+             from_case(case_dir, a.domains, a.force, a.refresh))
     from net import html_to_text
     surname = SURNAME
     for p in saved:

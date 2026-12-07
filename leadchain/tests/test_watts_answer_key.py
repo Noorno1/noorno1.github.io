@@ -142,8 +142,8 @@ class WattsAnswerKey(unittest.TestCase):
         for dom in ("thepeterboroughexaminer.com", "stcatharinesstandard.ca", "ottawasun.com"):
             hits = [l for l in self.case.leads.values() if dom in l.source_url]
             self.assertTrue(hits, dom)
-            for l in hits:
-                self.assertIn(l.status, ("namesake?", "not-subject"), (dom, l.status))
+            for l in hits:  # retest 5, F4: sealed as not-subject (Ontario: a hard contradiction), never open
+                self.assertEqual(l.status, "not-subject", (dom, l.status, l.notes))
 
     def test_unlabelled_namesake_fails(self):
         c = self.case

@@ -11,15 +11,15 @@ from pathlib import Path
 from store import now_iso, safe_write
 
 KINDS = ("mugshot", "bodycam", "dashcam", "audio911", "interrogation", "confession", "statement", "filing",
-         "affidavit", "autopsy", "press", "docket", "hearing")
+         "affidavit", "autopsy", "press", "docket", "hearing", "portal")
 PUBLIC_RECORD_STATUSES = ("public-record", "agency-released", "court-filed", "copyrighted-third-party", "unknown")
 LICENCES = ("public-domain", "us-gov-work", "cc-by", "cc-by-sa", "cc0", "all-rights-reserved", "unknown")
 IDENTITY = ("matched", "namesake?", "not-subject")
-SOURCE_TYPES = ("courtlistener", "statecourt", "agency", "mugshot", "youtube", "archive", "muckrock")
+SOURCE_TYPES = ("courtlistener", "statecourt", "agency", "mugshot", "youtube", "archive", "muckrock", "press")
 COLUMNS = ["item_id", "kind", "title", "url", "source_name", "source_type", "agency_or_court", "case_number",
            "date_published", "date_event", "duration_s", "file_type", "size_bytes", "public_record_status",
            "licence", "use_notes", "sha256", "local_path", "fetched_at", "identity_anchors", "identity_status",
-           "protected_people_present", "redaction_needed", "found_by", "notes"]
+           "protected_people_present", "redaction_needed", "found_by", "parent_id", "notes"]
 MONETIZATION = "Monetization needs a separate licence check."
 
 
@@ -49,6 +49,7 @@ class Item:
     protected_people_present: str = "False"
     redaction_needed: str = "False"
     found_by: str = ""
+    parent_id: str = ""   # a press re-host points at the primary release it copies (retest 5, G1)
     notes: str = ""
     # not written to the CSV: text used for the identity check and redaction scan (title, description, page text)
     context: str = field(default="", repr=False, compare=False)
@@ -132,8 +133,11 @@ class Catalog:
 
     def manifest(self) -> dict:
         red = self.case.redact_output
+        noise = ((self.case.meta.get("evidence") or {}).get("noise") or {})
         return {"case": self.case.slug, "subject": self.case.subject["name"], "generated_at": now_iso(),
                 "notice": MONETIZATION + " Items marked copyrighted-third-party are links only.",
+                # retest 5, G3: results that named only the surname, or no anchor of the case: counted, never listed
+                "noise_not_listed": {"total": sum(noise.values()), "by_source": noise},
                 "items": [{k: (red(v) if k in ("title", "use_notes", "notes") else v) for k, v in i.row().items()}
                           for i in sorted(self.items.values(), key=lambda x: x.item_id)],
                 "files": [{"item_id": i.item_id, "local_path": i.local_path, "sha256": i.sha256,

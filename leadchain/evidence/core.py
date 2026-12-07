@@ -22,17 +22,20 @@ from .courtlistener import CourtListener
 from .model import KINDS, MONETIZATION, Catalog
 from .muckrock import MuckRock
 from .mugshot import Mugshot
+from .press import Press
 from .statecourt import StateCourt
 from .youtube import YouTube
 
 ADAPTERS = {"courtlistener": CourtListener, "statecourt": StateCourt, "agency": Agency, "mugshot": Mugshot,
-            "youtube": YouTube, "archive": InternetArchive, "muckrock": MuckRock}
-ORDER = ["statecourt", "agency", "mugshot", "courtlistener", "youtube", "archive", "muckrock"]
+            "youtube": YouTube, "archive": InternetArchive, "muckrock": MuckRock, "press": Press}
+ORDER = ["statecourt", "agency", "mugshot", "courtlistener", "youtube", "archive", "muckrock", "press"]
 # share of the request budget per source (at least 2 each)
 SHARE = {"statecourt": 0.1, "agency": 0.35, "mugshot": 0.1, "courtlistener": 0.08, "youtube": 0.15, "archive": 0.15,
-         "muckrock": 0.07}
+         "muckrock": 0.07, "press": 0.0}  # press reads the case's own stored pages: no requests
 LEGAL = {"CO": "the Colorado Criminal Justice Records Act (C.R.S. 24-72-301 to -309) and, for records that are not "
                "criminal justice records, the Colorado Open Records Act (C.R.S. 24-72-201 et seq.)",
+         "FL": "Florida's public records law (Chapter 119, Florida Statutes)",
+         "ID": "the Idaho Public Records Act (Idaho Code 74-101 et seq.)",
          "WI": "the Wisconsin public records law (Wis. Stat. 19.31-19.39)",
          "federal": "the Freedom of Information Act (5 U.S.C. 552)"}
 KIND_LABEL = {"mugshot": "Booking photos and offender records", "bodycam": "Body-camera footage",
@@ -104,7 +107,7 @@ def discover(case, sources: list[str] | None = None, budget: int = 40, llm=None,
         raise ValueError(f"unknown evidence source(s): {', '.join(unknown)} (choose from {', '.join(ORDER)})")
     names = [s for s in ORDER if s in names]
     cat = Catalog(case)
-    report = {"run_at": now_iso(), "budget": budget, "sources": {}, "manual": [], "added": 0}
+    report = {"run_at": now_iso(), "budget": budget, "sources": {}, "manual": [], "added": 0, "noise": {}}
     for name in names:
         share = max(2, int(round(budget * SHARE[name] / max(sum(SHARE[n] for n in names), 0.01))))
         res = ADAPTERS[name](case, f, llm, budget=share).run()
@@ -113,8 +116,12 @@ def discover(case, sources: list[str] | None = None, budget: int = 40, llm=None,
             cat.add(it)
         report["added"] += len(cat.items) - before
         report["sources"][name] = {"status": res.status, "items": len(res.items), "reason": guard.scrub_secrets(res.reason),
-                                   "requests": res.requests, "summary": guard.scrub_secrets(res.summary())}
+                                   "requests": res.requests, "summary": guard.scrub_secrets(res.summary()),
+                                   "noise": res.noise}
+        if res.noise:
+            report.setdefault("noise", {})[name] = res.noise
         report["manual"] += [guard.scrub_secrets(m) for m in res.manual]
+    link_rehosts(cat)
     case.meta["evidence"] = report
     cat.save()
     case.save()
@@ -122,6 +129,24 @@ def discover(case, sources: list[str] | None = None, budget: int = 40, llm=None,
         _rerecord(case)
     write_markdown(case, cat)
     return report
+
+
+def link_rehosts(cat: Catalog) -> int:
+    """Retest 5, G1: a press re-host (a newsroom page carrying the released files) points at the primary release it
+    copies: the identity-matched official release page (agency or court) of the case, earliest first."""
+    primaries = sorted((i for i in cat.items.values() if i.identity_status == "matched" and i.source_type in
+                        ("agency", "statecourt") and i.kind in ("press", "filing", "docket")),
+                       key=lambda i: (i.source_type != "agency", i.date_published or "9999", i.item_id))
+    n = 0
+    for i in cat.items.values():
+        if i.source_type != "press" or i.parent_id:
+            continue
+        if primaries:
+            i.parent_id = primaries[0].item_id
+            n += 1
+        elif "primary release not in the catalog" not in i.notes:
+            i.notes = (i.notes + "; " if i.notes else "") + "primary release not in the catalog: check by hand"
+    return n
 
 
 def counts(case) -> dict:
@@ -336,10 +361,9 @@ def suggestions(case, cat: Catalog) -> list[dict]:
     want = [k for k in REQUESTABLE if k not in have]
     if not want:
         return []
-    import courtdocs
-    county = courtdocs.colorado_county(case) if ids.get("state") == "CO" else None
+    from .agency import subject_counties
     out = []
-    for r in seeds(ids.get("state"), county):
+    for r in seeds(ids.get("state"), subject_counties(case), ids.get("loc") or []):
         if r["kind"] in ("da", "police", "sheriff", "state-bureau") and r["state"] and "former site" not in r["agency"]:
             out.append({"agency": r["agency"], "kinds": want, "basis": legal_basis(ids.get("state"), r["agency"])})
     return out
@@ -361,6 +385,16 @@ def write_markdown(case, cat: Catalog | None = None) -> Path:
         L += ["## Sources searched", ""]
         for n, s in rep["sources"].items():
             L.append(f"- {s['summary']}")
+        yt = rep["sources"].get("youtube") or {}
+        if yt.get("status") == "skipped" and "YOUTUBE_API_KEY" in (yt.get("reason") or ""):
+            L.append("- **YouTube skipped: no key.** To search official channels, create a YouTube Data API v3 key "
+                     "in Google Cloud (APIs & Services → Credentials → Create credentials → API key, restricted to "
+                     "the YouTube Data API v3) and put it in `leadchain/.env` as `YOUTUBE_API_KEY=...` (the file stays "
+                     "`chmod 600`; the key is never printed or logged).")
+        noise = rep.get("noise") or {}
+        if noise:
+            L.append(f"- Not listed as noise (surname only, or no anchor of the case): {sum(noise.values())} result(s) "
+                     f"(" + ", ".join(f"{k} {v}" for k, v in noise.items()) + ")")
         L.append("")
     counts = {k: sum(1 for i in matched if i.kind == k) for k in KINDS}
     L += ["## Counts (identity-matched items)", "", "| Kind | Items | Downloaded |", "|---|---|---|"]

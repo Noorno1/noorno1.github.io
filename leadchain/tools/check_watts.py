@@ -50,6 +50,15 @@ def _text(l) -> str:
     return f"{l.summary} {l.source_url} {l.notes}"
 
 
+def _fact_text(l) -> str:
+    """The lead's text plus its dates written as YYYY-MM-DD, so "Aug. 15" (year from the page's date) or "11/6/2018"
+    matches the key's date forms (retest 5, F2)."""
+    from extract import dated_spans
+    t = _text(l)
+    pub = _day(_kv(l.notes).get("published"))
+    return t + " " + " ".join(d.date().isoformat() for _, d in dated_spans(l.summary, pub))
+
+
 def structural(c) -> list[tuple[str, bool, str]]:
     ver = [l for l in c.leads.values() if l.status == "verified"]
     auto_ver = [l for l in ver if is_auto(l.found_by) and l.type in ("claim", "document", "mention", "media")]
@@ -148,8 +157,16 @@ def evaluate(c, key: dict, pdf_text: str | None = None) -> dict:
     # key facts present among verified leads
     facts = {}
     for kf in key["key_facts"]:
-        found = [l for l in ver if all(a.lower() in _text(l).lower() for a in kf["all"])
-                 and (not kf["any"] or any(a.lower() in _text(l).lower() for a in kf["any"]))]
+        found = [l for l in ver if all(a.lower() in _fact_text(l).lower() for a in kf["all"])
+                 and (not kf["any"] or any(a.lower() in _fact_text(l).lower() for a in kf["any"]))]
+        # an event lead whose structured fields carry the fact (event=plea, when=2018-11-06, certainty=fact)
+        dates = key["event_dates"].get(kf["id"], [])
+        for l in ver:
+            kv = _kv(l.notes)
+            if l.found_by == "record:event" and kv.get("event") == kf["id"] and kv.get("certainty", "fact") == "fact" \
+                    and (kv.get("when") or "")[:10] in dates and "year only" not in kv.get("when", "") \
+                    and l not in found:
+                found.append(l)
         facts[kf["label"]] = found
     want = {identity.case_key(x) for x in key["case_numbers"]}
     facts["Case number " + key["case_numbers"][0]] = [
@@ -267,7 +284,12 @@ def _replay_network(case_dir: Path):
         if m:
             archived[m.group(2).rstrip("/")] = u
 
+    tape = Tape(case_dir)
+
     def get(url, headers=None, timeout=None):
+        hit = tape.answer(url)
+        if hit is not None:
+            return hit
         for u in (url, url.rstrip("/"), url + "/"):
             if u in pages:
                 ctype, body = pages[u]
@@ -283,8 +305,67 @@ def _replay_network(case_dir: Path):
         st = status.get(url)
         if st and st >= 400:
             return st, "text/html", b"", url
+        tape.misses.append(url)
         raise ConnectionError("not captured in the live run")
+    get.tape = tape
     return get, pages
+
+
+class Tape:
+    """The live run's own answers (raw/tape/index.jsonl, retest 5 F5): per URL, in the order they came: a stored
+    (redacted) body with its status, an error, or a refusal (robots.txt, a host cooling down). With a tape the replay
+    sees what the live run saw; without one (a case captured before this version) it falls back to the stored pages."""
+
+    def __init__(self, case_dir: Path):
+        import collections
+        import gzip
+        self.dir = case_dir / "raw" / "tape"
+        self.queues: dict[str, collections.deque] = {}
+        self.misses: list[str] = []
+        self.used = 0
+        idx = self.dir / "index.jsonl"
+        self.present = idx.exists() and idx.stat().st_size > 0
+        self._gzip = gzip
+        self.case_dir = case_dir
+        for line in (idx.read_text(encoding="utf-8").splitlines() if self.present else []):
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            self.queues.setdefault(e["url"], collections.deque()).append(e)
+
+    def _next(self, url: str, refusal: bool):
+        q = self.queues.get(url)
+        if not q:
+            return None
+        e = q[0]
+        if bool(e.get("refused")) != refusal:
+            return None
+        if len(q) > 1:
+            q.popleft()
+        self.used += 1
+        return e
+
+    def refusal(self, url: str, purpose: str = ""):
+        """Fetcher.before_request: refuse where the live run was refused (robots.txt, cooling down)."""
+        from net import FetchRefused
+        e = self._next(url, refusal=True)
+        if e is not None:
+            raise FetchRefused(f"refused in the live run ({e['refused']})")
+
+    def answer(self, url: str):
+        e = self._next(url, refusal=False)
+        if e is None:
+            return None
+        if e.get("error"):
+            raise ConnectionError(f"live run: {e['error']}")
+        body = b""
+        if e.get("body") and (self.dir / e["body"]).exists():
+            body = self._gzip.decompress((self.dir / e["body"]).read_bytes())
+        elif e.get("media"):
+            hit = sorted(self.case_dir.glob(e["media"] + ".*"))
+            body = hit[0].read_bytes() if hit else b""
+        return int(e.get("status") or 200), e.get("ctype", ""), body, e.get("final") or url
 
 
 def replay(case_dir: str | Path, key_path: str | Path | None = DEFAULT_KEY, work: Path | None = None) -> int:
@@ -308,24 +389,62 @@ def replay(case_dir: str | Path, key_path: str | Path | None = DEFAULT_KEY, work
               "so extractor fixes cannot help them. Run the live lookup again to capture HTML copies.")
     work = work or Path(tempfile.mkdtemp(prefix="replay-"))
     import crimerecord
-    from llm import LLM
+    from llm import LLM, ReplayLLM
     from net import Fetcher
+    tape = get.tape
+    meta = live.get("meta") or live
+    if tape.present:
+        print(f"  replay tape: {sum(len(q) for q in tape.queues.values())} recorded answer(s) for "
+              f"{len(tape.queues)} URL(s)")
+    else:
+        print("  WARNING: no replay tape (raw/tape/, captured before this version): search results, archive lookups "
+              "and Qwen's answers were not recorded, so the replay cannot repeat the live run exactly. Run the live "
+              "lookup again with this version.")
+    if int(meta.get("pre_run_leads") or 0) > 1:
+        print(f"  WARNING: the live case already had {meta['pre_run_leads']} leads before this run (a rerun on an "
+              f"existing case): parity covers a fresh case only. Use a new --slug for a parity check.")
+    old_run_date = identity.RUN_DATE
     with mock.patch.object(config, "CASES_DIR", work):
         facts = {k: subj[k] for k in ("court", "judge", "facility", "custody", "custody_state", "sentence") if subj.get(k)}
-        c = Case.create(subj["name"], "crime", case_name=f"{subj['name']}: record lookup (replay)",
+        c = Case.create(subj["name"], "crime", case_name=live.get("case_name") or f"{subj['name']}: record lookup",
                         aliases=subj.get("aliases", []), dob=subj.get("dob", ""), age_range=subj.get("age_range", ""),
                         location=subj.get("location", ""), slug=case_dir.name, case_numbers=subj.get("case_numbers", []),
                         **facts)
         # the live case's protected-name list (hashes only), so the replay's redaction scan is not vacuous
+        c.meta["replay_of"] = str(case_dir)  # the case name is the live one: it is part of searches and prompts
         c.meta["redact_hashes"] = dict(live.get("redact_hashes") or {})
         c.meta["protected"] = list(live.get("protected") or [])
+        if meta.get("run_date"):  # the live run's "today": ages and undated pages are judged the same way
+            c.meta["run_date"] = meta["run_date"]
         c.save()
         f = Fetcher(c)
         f._raw_get = get
         f.robots_allows = lambda u: True
         f.sleep = lambda s: None
-        f.use_trafilatura = False
-        crimerecord.run(c, f, LLM(enabled=False), budget=120)
+        if tape.present:
+            f.before_request = tape.refusal
+            f.cooling = lambda host: False  # the tape says where the live run was refused for cooling down
+        f.use_trafilatura = meta.get("extractor") == "trafilatura"
+        if f.use_trafilatura:
+            try:
+                import trafilatura  # noqa: F401
+            except ImportError:
+                print("  WARNING: the live run used trafilatura, which is not installed here: main-article text will "
+                      "differ")
+        llm_tape = case_dir / "raw" / "tape" / "llm.jsonl"
+        llm = ReplayLLM(c, llm_tape) if llm_tape.exists() else LLM(enabled=False)
+        if not llm_tape.exists() and tape.present:
+            print("  note: the live run used no LLM (or recorded none): heuristics, as live")
+        budget = int(meta.get("record_budget") or 40)
+        try:
+            crimerecord.run(c, f, llm, budget=budget)
+        finally:
+            identity.RUN_DATE = old_run_date
+        if isinstance(llm, ReplayLLM):
+            print(f"  Qwen answers replayed: {llm.hits}; prompts not on the tape: {llm.misses}")
+        if tape.present:
+            print(f"  tape answers used: {tape.used}; requests the live run never made: {len(tape.misses)}"
+                  + (f" (e.g. {tape.misses[0]})" if tape.misses else ""))
         rows = _live_leads(case_dir)
         restored = restore_decisions(c, rows, case_dir)
         align_ids(c, rows)

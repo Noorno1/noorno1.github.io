@@ -21,7 +21,9 @@ from .base import Adapter
 from .model import Item
 
 BASIS = {"CO": "Colorado Criminal Justice Records Act (C.R.S. 24-72-301 et seq.)",
-         "WI": "Wisconsin public records law (Wis. Stat. 19.31-19.39)"}
+         "WI": "Wisconsin public records law (Wis. Stat. 19.31-19.39)",
+         "FL": "Florida public records law (Chapter 119, Florida Statutes)",
+         "ID": "Idaho Public Records Act (Idaho Code 74-101 et seq.)"}
 BOOKING_RE = re.compile(r"(?i)\b(booking|booked|mug ?shot|inmate|arrest(?:ee)? photo|offender)\b")
 BOOKING_NO_RE = re.compile(r"(?i)\bbooking\s*(?:no\.?|number|#)\s*[:#]?\s*([A-Z0-9-]{4,})")
 STATUTE_RE = re.compile(r"(?i)\b(C\.R\.S\.\s*[\d-]+(?:\.\d+)?|Wis\.\s*Stat\.\s*§*\s*[\d.]+|"
@@ -40,14 +42,18 @@ class Mugshot(Adapter):
                 label, url = STATE_DOC[st]
                 held = st == ids.get("custody_state")
                 why = ("custody state from identity-matched sources" if held else "state of conviction")
-                facility = ", ".join(f.title() for f in ids.get("facilities", [])[:1])
-                self.add(Item("mugshot", f"{label}: search '{name}'" + (f" ({facility})" if facility and held else ""),
-                              url, label.split(" — ")[0], "mugshot", agency_or_court=label.split(" — ")[0],
-                              public_record_status="public-record", licence="unknown",
-                              use_notes=f"offender locator (link): the department shows a photo where it publishes "
-                                        f"one; legal basis: {BASIS.get(st, 'the state public records law')}",
-                              found_by="evidence:mugshot", context=f"{name}. {label}."),
-                         preset=("matched", why))
+                # U4 (retest 6): a search form shows no fact. The title says what the page is, nothing more (no
+                # facility, no claim that the subject is listed); it is a portal, never a booking photo or evidence.
+                agency = label.split(" — ")[0]
+                self.add(Item("portal", f"{agency}: offender search form (search '{name}' by hand)", url, agency,
+                              "mugshot", agency_or_court=agency, public_record_status="public-record",
+                              licence="unknown",
+                              use_notes=f"search form (link only): not a record of the subject until a detail page "
+                                        f"is fetched and matches two anchors; legal basis: "
+                                        f"{BASIS.get(st, 'the state public records law')}",
+                              found_by="evidence:mugshot", notes=f"why this state: {why}",
+                              context=f"{name}. {label}."),
+                         preset=("matched", f"portal for the {why}"))
         if not ddg_available(self.f) or self.used >= self.budget:
             self.result.manual.append(f"Official booking photo: search the arresting agency's site for '{name}' "
                                       f"(web search unavailable this run)")
@@ -77,7 +83,7 @@ class Mugshot(Adapter):
         when = identity.source_date(text, url)
         item = Item("mugshot", resp.title or title or url, url, resp.title or "agency page", "mugshot",
                     agency_or_court=resp.title.split("|")[-1].strip() if resp.title else "",
-                    date_event=when.isoformat() if when else "", file_type="html",
+                    date_event=when.isoformat() if when else "", file_type="image",  # the page publishes the photo
                     public_record_status="public-record", licence="unknown",
                     use_notes="official booking page; photo published by the agency"
                               + (f"; legal basis stated: {basis.group(1)}" if basis else "; legal basis not stated"),

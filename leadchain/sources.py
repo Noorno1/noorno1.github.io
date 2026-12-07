@@ -80,7 +80,7 @@ def gdelt_articles(f: Fetcher, query: str, limit: int = 50, timespan: str = "", 
         params["timespan"] = timespan
     elif start:
         params["startdatetime"] = start.ljust(14, "0")
-        params["enddatetime"] = (end or __import__("datetime").date.today().strftime("%Y%m%d")).ljust(14, "0")
+        params["enddatetime"] = (end or __import__("identity").today().strftime("%Y%m%d")).ljust(14, "0")
     r = f.get("https://api.gdeltproject.org/api/v2/doc/doc", params=params, purpose="gdelt")
     if r.status >= 400 or not r.body.strip().startswith(b"{"):
         return []
@@ -112,7 +112,7 @@ def google_news_rss(f: Fetcher, query: str, cc: str = "US", lang: str = "en", li
 NEWS_DOMAINS = ["apnews.com", "cnn.com", "nytimes.com", "nbcnews.com", "cbsnews.com", "abcnews.go.com",
                 "washingtonpost.com", "usatoday.com", "reuters.com", "foxnews.com", "people.com"]
 STATE_NEWS = {
-    "CO": ["denverpost.com", "9news.com", "kdvr.com", "thedenverchannel.com", "greeleytribune.com", "coloradoan.com",
+    "CO": ["denverpost.com", "9news.com", "kdvr.com", "thedenverchannel.com", "denver7.com", "greeleytribune.com", "coloradoan.com",
            "cpr.org", "dailycamera.com"],
     "TX": ["dallasnews.com", "houstonchronicle.com", "statesman.com", "expressnews.com"],
     "CA": ["latimes.com", "sfchronicle.com", "sacbee.com", "mercurynews.com"],

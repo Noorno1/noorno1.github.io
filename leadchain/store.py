@@ -491,7 +491,9 @@ class Case:
             # contradiction there is not-subject; fewer than two anchors is a possible namesake (never matched).
             if not lead.summary or lead.type not in ("mention", "document"):
                 return "unconfirmed"
-            st, why = identity.assess(identity.subject_identifiers(self), lead.summary, url=lead.source_url)
+            # the title and the words of the address ("…/christopher-watts-high-risk-offender")
+            st, why = identity.assess(identity.subject_identifiers(self),
+                                      f"{lead.summary}. {identity.url_words(lead.source_url)}", url=lead.source_url)
             if why and why[-1] == "full name not found":
                 return "unconfirmed"  # nothing fetched yet: decide later
             if st == "matched":
@@ -531,8 +533,11 @@ class Case:
             title_only = TITLE_ONLY in identity.reason_of(lead.notes)
             retry = old in ("namesake?", "unconfirmed") or (
                 old == "mismatch" and ("full name not found" in identity.reason_of(lead.notes) or title_only))
+            # a page verified by agreement is re-checked too (retest 5, F1): with the facts its sources agree on it
+            # can match on two anchors, and only a matched page teaches its own facts
             if lead.type not in ("document", "mention") or not retry or not is_auto(lead.found_by) \
-                    or lead.status == "verified" or (lead.status == "not-subject" and not title_only):
+                    or (lead.status == "verified" and "verified by agreement" not in (lead.notes or "")) \
+                    or (lead.status == "not-subject" and not title_only):
                 continue
             text = self._raw_text(lead)
             if not text:

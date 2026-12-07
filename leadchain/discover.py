@@ -38,6 +38,13 @@ STATE_DOC = {
     "NY": ("New York DOCCS — incarcerated lookup", "https://nysdoccslookup.doccs.ny.gov/"),
     "PA": ("Pennsylvania DOC — inmate locator", "https://inmatelocator.cor.pa.gov/"),
     "MI": ("Michigan DOC — offender tracking (OTIS)", "https://mdocweb.state.mi.us/otis2/otis2.aspx"),
+    "ID": ("Idaho Department of Correction — resident/client search (on the IDOC site)", "https://www.idoc.idaho.gov/"),
+}
+# A state DOC person page (not the search form), by the department's own number, where the address pattern is public.
+# Fetched only when a matched source states the number; it counts only if the page itself matches two anchors.
+DOC_DETAIL = {
+    "FL": ("Florida Department of Corrections — offender detail (DC number {num})",
+           "https://pubapps.fdc.myflorida.com/OffenderSearch/detail.aspx?Page=Detail&DCNumber={num}&TypeSearch=AI"),
 }
 STATE_COURTS = {
     "CO": ("Colorado Judicial Branch — court records (search by hand; no free statewide name search)",
@@ -193,9 +200,12 @@ def custody_links(case, parent_id: str) -> list:
                 f"https://duckduckgo.com/?q={q}"
         if case.find(source_url=url):
             continue
-        why = (f"custody state from the case facts{(' (' + fac + ')') if fac else ''}" if st == ids.get("custody_state")
+        # U4 (retest 6): the title says what the page is (a search form) and why this state; it never names the
+        # facility or says the subject is listed: that is only known once a detail page is read
+        why = ("custody state named by matched sources" if st == ids.get("custody_state")
                else "the subject's home state")
-        out.append(case.add_lead("document", f"Check by hand (corrections, {st}): {label} — search '{name}'; {why}",
+        out.append(case.add_lead("document", f"Check by hand (corrections, {st}): {label} — search form, search "
+                                             f"'{name}'; why this state: {why}",
                                  [parent_id], source_url=url, found_by="records:links", confidence=0.2,
                                  notes="state DOC lookup step; links only — the search form's terms do not allow "
                                        "automated queries"))

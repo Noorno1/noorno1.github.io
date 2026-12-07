@@ -69,6 +69,9 @@ def strip_boilerplate(text: str) -> str:
 def sentences(text: str) -> list[str]:
     text = strip_boilerplate(text)
     text = re.sub(r"\s*\n\s*\n\s*", " \u2029 ", text)  # paragraph breaks end a sentence
+    # an appended update stamp starts a new sentence ("…is convicted of a crime. Update 11/6/2018: … pleads guilty")
+    text = re.sub(r"\s+(?=(?:UPDATE|Update|Updated|Editor'?s note)\b\s*[:\-–—]?\s*(?:\(?\d|[A-Z][a-z]+\.? \d))",
+                  " \u2029 ", text)
     text = re.sub(r"\s+", " ", text)
     parts = [p for chunk in text.split("\u2029")
              for p in re.split(r"(?<=[.!?])\s+(?=[^\W\d_a-z]|[\"“«(¿¡])|(?<=[。！？])", chunk)]
@@ -132,6 +135,50 @@ def corroborates(claim: str, other_text: str, threshold: float = 0.6) -> bool:
     w_hit = sum(1 for w in words if re.search(r"\b" + re.escape(w) + r"\b", o)) / len(words)
     n_ok = all(re.search(r"\b" + n + r"\b", o) for n in nums[:3])
     return w_hit >= threshold and n_ok
+
+
+# a day written without a year ("Aug. 15", "on Nov. 6", "15 August"), and US numeric dates ("11/6/2018")
+MONTH_DAY_RE = re.compile(r"\b(?:(" + MONTHS + r")\s+(\d{1,2})(?:st|nd|rd|th)?\b(?!,?\s*\d{4})(?!\s*:\d)|"
+                          r"(\d{1,2})(?:st|nd|rd|th)?\s+(" + MONTHS + r")\b(?!,?\s*\d{4}))")
+NUMERIC_DATE_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})/((?:19|20)\d{2})\b")
+_MON = {m[:3].lower(): i for i, m in enumerate("January February March April May June July August September October "
+                                               "November December".split(), 1)}
+
+
+def _month(word: str) -> int | None:
+    return _MON.get(word.strip(".").lower()[:3])
+
+
+def dated_spans(s: str, ref=None) -> list[tuple[int, datetime]]:
+    """Every date in s with its position: full dates, US numeric dates (M/D/YYYY), and days without a year, whose
+    year comes from ref (the page's publication date: the most recent such day on or before it) or from the one
+    year written in s. A day with no way to tell its year is skipped."""
+    out = [(m.start(), parse_date(m.group(0))) for m in DATE_RE.finditer(s)]
+    for m in NUMERIC_DATE_RE.finditer(s):
+        try:
+            out.append((m.start(), datetime(int(m.group(3)), int(m.group(1)), int(m.group(2)))))
+        except ValueError:
+            pass
+    years = set(re.findall(r"\b((?:19|20)\d{2})\b", s))
+    for m in MONTH_DAY_RE.finditer(s):
+        mon = _month(m.group(1) or m.group(4))
+        day = int(m.group(2) or m.group(3))
+        if not mon or not 1 <= day <= 31:
+            continue
+        try:
+            if ref is not None:
+                d = datetime(ref.year, mon, day)
+                if d.date() > (ref if not isinstance(ref, datetime) else ref.date()):
+                    d = datetime(ref.year - 1, mon, day)
+            elif len(years) == 1:
+                d = datetime(int(next(iter(years))), mon, day)
+            else:
+                continue
+        except ValueError:
+            continue
+        if not any(abs(i - m.start()) < 3 for i, _ in out):
+            out.append((m.start(), d))
+    return sorted((i, d) for i, d in out if d)
 
 
 def find_dates(s: str) -> list[str]:

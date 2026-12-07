@@ -266,9 +266,18 @@ def ages_near_name(text: str, spans: list[tuple[int, int]], names: list[str]) ->
     return out
 
 
+# retest 5, F5: the date a run counts as "today" (ages now, undated pages). A lookup fixes it at its start
+# (case.meta["run_date"]); a replay of that lookup uses the same date, so it decides the same way.
+RUN_DATE: date | None = None
+
+
+def today() -> date:
+    return RUN_DATE or date.today()
+
+
 def age_fits(ids, age: int, when: date | None) -> bool | None:
     """True/False when it can be decided; None when it cannot (undated and plausible)."""
-    today = date.today()
+    today = globals()["today"]()
     if ids["born"]:
         if when:
             return abs(age_on(ids["born"], when) - age) <= 1
@@ -285,7 +294,7 @@ def age_fits(ids, age: int, when: date | None) -> bool | None:
 
 def current_age_fits(ids, age: int) -> bool | None:
     """For sources that state the age NOW (e.g. the BOP inmate locator): DOB-now ±1."""
-    today = date.today()
+    today = globals()["today"]()
     if ids["born"]:
         return abs(age_on(ids["born"], today) - age) <= 1
     if ids["birth_year"]:
@@ -431,6 +440,43 @@ def placed_abroad(ids, text: str, spans) -> str | None:
     return None
 
 
+# local papers whose name is their city (retest 5, F4: the Ottawa Sun notice about another Christopher Watts)
+LOCAL_PAPER_CITY = {"ottawasun": ("Ottawa", "Canada"), "ottawacitizen": ("Ottawa", "Canada"),
+                    "torontosun": ("Toronto", "Canada"), "torontostar": ("Toronto", "Canada"),
+                    "thepeterboroughexaminer": ("Peterborough, Ontario", "Canada"),
+                    "stcatharinesstandard": ("St. Catharines, Ontario", "Canada"),
+                    "vancouversun": ("Vancouver", "Canada"), "calgaryherald": ("Calgary", "Canada"),
+                    "calgarysun": ("Calgary", "Canada"), "edmontonjournal": ("Edmonton", "Canada"),
+                    "edmontonsun": ("Edmonton", "Canada"), "winnipegfreepress": ("Winnipeg", "Canada"),
+                    "winnipegsun": ("Winnipeg", "Canada"), "montrealgazette": ("Montreal", "Canada"),
+                    "thespec": ("Hamilton, Ontario", "Canada"), "lfpress": ("London, Ontario", "Canada"),
+                    "therecord": ("Kitchener, Ontario", "Canada"), "thestar": ("Toronto", "Canada")}
+WORLD_PATH = re.compile(r"(?i)/(?:world|us|usa|us-news|international|u-s|america|global)(?:[-/]|$)")
+
+
+def paper_abroad(ids, text: str, url: str) -> str | None:
+    """A local paper of a foreign city, in a section that is not world/US news, on a page that never names the
+    subject's own place or court: the same name belongs to someone there. Returns 'City, Country'."""
+    if not url or not ids.get("state") or location_evidence(ids, text)[0] or jurisdiction_in(ids, text):
+        return None
+    from urllib.parse import urlparse
+    u = urlparse(url)
+    host = (u.hostname or "").lower().removeprefix("www.")
+    label = host.split(".")[0]
+    if label in LOCAL_PAPER_CITY and not WORLD_PATH.search(u.path):
+        city, country = LOCAL_PAPER_CITY[label]
+        return f"{city}, {country}"
+    return None
+
+
+def url_words(url: str) -> str:
+    """The words of a URL's path ('…/high-risk-offender-christopher-watts-released' -> 'high risk offender
+    christopher watts released'), so an unfetched hit can be judged on its address as well as its title."""
+    from urllib.parse import unquote, urlparse
+    path = unquote(urlparse(url or "").path)
+    return " ".join(w for w in re.split(r"[/_\-.]+", path) if w and not re.fullmatch(r"\d+|html?|php|aspx?", w))
+
+
 def other_state_near(ids, text: str, spans) -> str | None:
     """Another US state next to the subject's name on a page that never names the subject's state, location or
     court (and is not the state the subject is held in). Newspaper names ("New York Times") do not count."""
@@ -457,21 +503,67 @@ RELEASED_RE = re.compile(r"\b(released from (?:prison|jail|custody|federal custo
                          r"walked free|freed from prison)\b")
 
 
-def learn_case_facts(case, text: str) -> dict:
+_NUMWORD = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+            "ten": 10}
+# a prison term for a named count: "48 years for unlawful termination of a pregnancy", "12 years for each of three
+# counts of tampering with a deceased human body", "36 years (12 years each) for tampering ..."
+TERM_RE = re.compile(r"(?i)\b(\d{1,3}|" + "|".join(_NUMWORD) + r")[- ]years?\b(?:\s+in prison)?(?:\s+each)?"
+                     r"\s+(?:for|on)\s+(?:each of\s+(?:the\s+)?(?:\w+\s+)?counts?\s+of\s+|(?:the\s+)?(?:\w+\s+)?counts?\s+of\s+)?"
+                     r"((?:unlawful|first|second|third|tamper|murder|homicide|assault|kidnap|manslaughter|robbery|"
+                     r"burglary|arson|rape|sexual|child|attempted)[a-z' -]{2,60}?)(?=\s*(?:[,.;:)(]|\band\b|$))")
+CRIME_WORD_RE = re.compile(r"(?i)pregnan|tamper|murder|homicide|assault|kidnap|manslaughter|robbery|burglary|arson|"
+                           r"rape|sexual|abuse")
+
+
+def fact_sig(key: str, value: str) -> str:
+    """A value's comparison form, so two sources that word one fact differently agree: a case number by its key
+    (18CR2003 = 2018CR2003), a prison term by its years and count ('48y:pregnan'), anything else folded."""
+    if key == "case_numbers":
+        k = case_key(value)
+        return "-".join(map(str, k)) if k else fold(value)
+    if key == "sentence_terms":
+        m = re.match(r"(\d+) years", value)
+        w = CRIME_WORD_RE.search(value)
+        return f"{m.group(1) if m else value}y:{w.group(0).lower() if w else fold(value)}"
+    return fold(value)
+
+
+def facts_in(text: str, names: list[str] | None = None) -> dict:
+    """The case facts a page states (nothing is stored): {key: [values]}, custody/custody_state/sentence as
+    one-item lists. Used to see which facts independent sources agree on."""
+    probe = type("FactProbe", (), {"meta": {}, "subject": {"name": (names or [""])[0], "aliases": (names or [""])[1:]}})()
+    out = learn_case_facts(probe, text, names=names)
+    return {k: (v if isinstance(v, list) else [v]) for k, v in out.items()}
+
+
+def learn_case_facts(case, text: str, allow=None, names: list[str] | None = None) -> dict:
     """Case facts stated on an identity-MATCHED page: case number, judge, court, custody facility and state,
-    life sentence. Stored in case.meta['case_facts'] and used as anchors from then on. Returns what was new."""
+    life sentence, prison terms per count and (with names) the subject's date of birth. Stored in
+    case.meta['case_facts']; case numbers, judges, courts, facilities, custody and sentence are anchors from then on.
+    allow(key, value) -> bool keeps only the facts other sources agree on (crimerecord.learn_agreed_facts).
+    Returns what was new."""
     facts = case.meta.setdefault("case_facts", {})
     new = {}
+
+    def ok(key, val):
+        return allow is None or allow(key, val)
 
     def add(key, val):
         val = " ".join(val.split()).strip(" ,.")
         lst = facts.setdefault(key, [])
-        if val and fold(val) not in [fold(x) for x in lst]:
+        if val and ok(key, val) and fact_sig(key, val) not in [fact_sig(key, x) for x in lst]:
             lst.append(val)
             new.setdefault(key, []).append(val)
+
+    def put(key, val):
+        if not facts.get(key) and ok(key, val):
+            facts[key] = new[key] = val
     for m in CASE_NO_RE.finditer(text):
         ctx = text[max(0, m.start() - 60):m.start()].lower()
-        if re.search(r"case|docket|no\.|number|#", ctx) or re.fullmatch(r"\d{2,4}CR\d{2,7}", m.group(0).replace("-", "")):
+        after = text[m.end():m.end() + 40]
+        # "case 18CR2003", "No. 18CR2003", "18CR2003 The People v. ...", or the court's own form 18CR2003
+        if re.search(r"case|docket|no\.|number|#", ctx) or re.match(r"\s*[:,-]?\s*(?:The\s+)?People\s+(?:of\b|v\.?\s)", after) \
+                or re.fullmatch(r"\d{2,4}CR\d{2,7}", m.group(0).replace("-", "").replace(" ", "")):
             add("case_numbers", m.group(0).replace(" ", ""))
     for m in re.finditer(r"\b(?:District |Circuit |Superior |Chief |County )?Judge\s+((?:[A-Z][a-z]+\s+)?(?:[A-Z]\.\s+)?[A-Z][a-z]{2,})\b", text):
         add("judges", m.group(1))
@@ -482,11 +574,13 @@ def learn_case_facts(case, text: str) -> dict:
     for m in re.finditer(fac_re, text):
         fac = re.sub(r"^(?:The|the|A|At|In|To)\s+", "", m.group(1))
         add("facilities", fac)
-        if not re.search(r"(?i)federal|\bFCI\b|\bUSP\b", fac) and not facts.get("custody"):
-            facts["custody"] = new["custody"] = "state"
+        if fac not in (facts.get("facilities") or []):
+            continue  # not allowed (no agreement): nothing follows from it
+        if not re.search(r"(?i)federal|\bFCI\b|\bUSP\b", fac):
+            put("custody", "state")
         st = state_of(m.group(3) or "") if m.group(3) else None
-        if st and not facts.get("custody_state"):
-            facts["custody_state"] = new["custody_state"] = st
+        if st:
+            put("custody_state", st)
     if not facts.get("custody_state") and facts.get("facilities"):
         # "Dodge Correctional Institution ... Waupun, Wisconsin" further on, or in the next sentence
         for fac in facts["facilities"]:
@@ -495,7 +589,7 @@ def learn_case_facts(case, text: str) -> dict:
                 sm = re.search(r"\b(?:in|,)\s+(?:[A-Z][a-z]+(?:\s[A-Z][a-z]+)?,\s+)?([A-Z][a-z]+(?:\s[A-Z][a-z]+)?)\b", win)
                 st = state_of(sm.group(1)) if sm else None
                 if st:
-                    facts["custody_state"] = new["custody_state"] = st
+                    put("custody_state", st)
                     break
             if facts.get("custody_state"):
                 break
@@ -504,13 +598,42 @@ def learn_case_facts(case, text: str) -> dict:
                       r"state prison)\s+in\s+([A-Z][a-z]+(?:\s[A-Z][a-z]+)?)", text)
         st = state_of(m.group(1)) if m else None
         if st:
-            facts["custody_state"] = new["custody_state"] = st
-            facts.setdefault("custody", "state")
-    m = re.search(r"(?i)\b(\w+)\s+(?:consecutive\s+)?life sentences\b[^.]{0,60}?without (?:the possibility of )?parole|"
+            put("custody_state", st)
+            if facts.get("custody_state") == st:
+                facts.setdefault("custody", "state")
+    m = re.search(r"(?i)\b(\w+)\s+(?:consecutive\s+)?life (?:sentences|terms)\b[^.]{0,60}?without (?:the possibility of )?parole|"
                   r"\blife (?:in prison )?without (?:the possibility of )?parole\b", text)
-    if m and not facts.get("sentence"):
+    if m:
         num = m.group(1) if m.group(1) and m.group(1).lower() in ("two", "three", "four", "five", "six") else ""
-        facts["sentence"] = new["sentence"] = (f"{num.lower()} life sentences without parole" if num else "life without parole")
+        put("sentence", f"{num.lower()} life sentences without parole" if num else "life without parole")
+    for m in TERM_RE.finditer(text):
+        n = m.group(1).lower()
+        n = str(_NUMWORD.get(n, n))
+        each = re.search(r"(?i)\beach\b", m.group(0))
+        add("sentence_terms", f"{n} years{' each' if each else ''} for {' '.join(m.group(2).split()).lower()}")
+    if names:  # the subject's date of birth, in a sentence that names the subject ("Watts, born May 16, 1985")
+        from extract import mentions, parse_date, sentences
+        for sent in sentences(text):
+            if not mentions(sent, names):
+                continue
+            dm = re.search(r"(?i)\b(?:born(?:\s+on)?|date of birth(?:\s+(?:is|was|of))?:?|DOB:?)\s+(" + _MON +
+                           r"\.?\s+\d{1,2},?\s+(?:19|20)\d{2}|\d{1,2}\s+" + _MON + r"\s+(?:19|20)\d{2}|\d{1,2}/\d{1,2}/(?:19|20)\d{2})", sent)
+            if not dm:
+                continue
+            # the birth must be the subject's: no other person's first name between the subject's name and "born"
+            head = sent[:dm.start()]
+            last = names[0].split()[-1]
+            hits = list(re.finditer(r"(?i)\b" + re.escape(last) + r"\b", head))
+            gap = head[hits[-1].end():] if hits else None
+            if gap is None or len(gap) > 40 or re.search(r"\b[A-Z][a-z]+", gap):
+                continue
+            raw = dm.group(1)
+            nd = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", raw)
+            d = date(int(nd.group(3)), int(nd.group(1)), int(nd.group(2))) if nd else (parse_date(raw) or None)
+            d = d.date() if hasattr(d, "date") and callable(d.date) else d
+            if d:
+                add("dob", d.isoformat())
+                break
     return new
 
 
@@ -608,6 +731,9 @@ def assess(ids, text: str, when: date | None = None, url: str = "", record: dict
         st = other_state_near(ids, text, spans)
         if st:
             return "mismatch", reasons + weak + [f"placed in a different state ({st})"]
+        local = paper_abroad(ids, text, url)
+        if local:
+            return "mismatch", reasons + weak + [f"local paper in {local}; nothing links the page to the subject"]
     reasons += anchors + weak
     if len(anchors) >= 2:
         return "matched", reasons

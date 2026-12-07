@@ -179,7 +179,7 @@ def _final_scan(c, extra_paths=()) -> dict:
     extra = {}
     try:
         import dossier
-        if dossier.LAST_TEXT:
+        if dossier.LAST_TEXT and getattr(dossier, "LAST_CASE", "") == str(c.dir):
             extra["dossier.pdf (text drawn into the PDF)"] = "\n".join(dossier.LAST_TEXT)
     except ImportError:
         pass
@@ -265,6 +265,14 @@ def _record_job(c, llm, budget):
     def body(job):
         llm.health()
         f = Fetcher(c)
+        # retest 5, F5: record what this run saw (redacted answers, errors, refusals, Qwen's answers) and its date,
+        # so tools/check_watts.py --replay repeats it exactly
+        from datetime import date
+        c.meta["run_date"] = date.today().isoformat()
+        c.meta["pre_run_leads"] = len(c.leads)  # a replay can repeat a fresh case only
+        f.start_tape()
+        if getattr(llm, "enabled", False) and hasattr(llm, "start_tape"):
+            llm.start_tape(c)
         res = crimerecord.run(c, f, llm, budget=budget)
         if f.count == 0 and f.errors > 0:
             raise RuntimeError(f"no public source was reachable ({f.errors} network errors); job NOT finished")
@@ -305,9 +313,11 @@ def cmd_lookup(a):
                 c.meta["subject"]["case_numbers"].append(n)
         if c.meta.get("subject_redaction_damage"):
             # A1: an older version redacted the subject's own name in the stored pages and leads; start again
-            dest = c.reset_for_rerun("an older redactor replaced the subject's own name; stored pages re-fetched")
-            print(f"case {c.slug}: the stored pages and leads had the subject's own name redacted by an older "
-                  f"version. The case was copied to {dest} and is being rebuilt.", file=sys.stderr)
+            dest = c.reset_for_rerun("an older redactor replaced the subject's own name or a common word; stored "
+                                     "pages re-fetched")
+            print(f"case {c.slug}: the stored pages and leads were over-redacted by an older version (the subject's "
+                  f"own name, or a word such as 'The'). The case was copied to {dest} and is being rebuilt.",
+                  file=sys.stderr)
         c.save()
     except FileNotFoundError:
         c = Case.create(a.name, "crime", case_name=f"{a.name}: record lookup", aliases=a.alias or [], dob=a.dob or "",

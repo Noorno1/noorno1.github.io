@@ -104,7 +104,7 @@ class TestStoredHtmlCopy(unittest.TestCase):
     def pages(self):
         out = [(p.name, read(p)) for p in sorted(PAGES.glob("*.html"))]
         if LIVE.exists():
-            out += [("live/" + p.name, read(p)) for p in sorted(LIVE.glob("*.html*"))]
+            out += [("live/" + p.name, read(p)) for p in sorted(LIVE.glob("*.html.gz"))]
         return out
 
     def test_fixture_pages_after_redaction(self):

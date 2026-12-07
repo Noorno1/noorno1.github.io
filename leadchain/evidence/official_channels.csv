@@ -9,6 +9,8 @@ channel_id,title,type,notes
 ,Wisconsin Department of Corrections,agency,state agency upload
 ,Court TV,third-party-media,copyrighted: catalog only
 ,Law&Crime Network,third-party-media,copyrighted: catalog only
-,CBS Colorado,third-party-media,copyrighted news: catalog only
-,Denver7 - The Denver Channel,third-party-media,copyrighted news: catalog only
-,9NEWS,third-party-media,copyrighted news: catalog only
+,CBS Colorado,press,copyrighted news: catalog only
+UC-2MJlKSq9_pYk5-bdvMhnw,Denver7 - The Denver Channel,press,"news channel (KMGH Denver7): copyrighted, link only; id from a third-party directory (findachannel.net), not confirmed on YouTube: check before relying on it"
+UC72nbKQLSDyiSARhg0Ywj4w,9NEWS,press,"news channel (KUSA 9NEWS Denver): copyrighted, link only; id from third-party listings (LunarCrush, a yt2009 mirror), not confirmed on YouTube: check before relying on it"
+,Weld County District Attorney's Office,agency,county DA upload; channel id not confirmed (matched by exact channel title until an id is checked)
+,Town of Frederick,agency,town (Frederick Police Department) upload; no YouTube channel confirmed: matched by exact title only

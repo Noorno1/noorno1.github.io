@@ -27,7 +27,7 @@ import re
 from collections import OrderedDict
 from datetime import date, datetime
 
-from extract import DATE_RE, find_dates, mentions, parse_date, sentences
+from extract import DATE_RE, dated_spans, find_dates, mentions, parse_date, sentences
 from guardrails import GuardrailError, check_url
 from image_provenance import hashes_from_bytes
 from ingest import fetch_with_archive, ingest_url
@@ -109,6 +109,15 @@ def identity_match(ids, text: str, when: date | None = None, url: str = "") -> t
 
 
 # ---------------------------------------------------------------- event extraction
+# generic / legal-boilerplate sentences: never an event about the subject (retest 5, F3: "presumed innocent until,
+# and unless, a suspect is convicted of a crime")
+GENERIC = re.compile(r"(?i)\bpresumed innocent\b|\buntil,?\s*(?:and\s*)?unless\b|\bunless (?:and until|proven)\b|"
+                     r"\b(?:a|any|every) (?:suspect|defendant|person|accused)\b|\bsuspects are\b|"
+                     r"\bcharges are (?:merely |only )?(?:accusations|allegations)\b|\bin general\b|\btypically\b|"
+                     r"\bif (?:a|someone|anyone)\b")
+GENERIC_WHAT = re.compile(r"(?i)^(?:an? |the )?(?:crimes?|felony|felonies|offen[cs]es?|charges?)$")
+
+
 def classify_event(sentence: str) -> tuple[str, str] | None:
     """(event, 'fact' | 'possible') from the sentence's context, or None.
 
@@ -116,6 +125,8 @@ def classify_event(sentence: str) -> tuple[str, str] | None:
     would, will, faces, if, expected to...) and not negated. Possible/future phrasing ("could face a life
     sentence", "is scheduled to be sentenced") gives a 'possible' event, never a fact."""
     facts, possible = [], []
+    if GENERIC.search(sentence):
+        return None
     for ev, pat in EVENTS.items():
         for m in re.finditer(pat, sentence, re.I):
             before = sentence[max(0, m.start() - 60):m.start()]
@@ -143,7 +154,8 @@ def classify(sentence: str) -> str | None:
     return r[0] if r and r[1] == "fact" else None
 
 
-def event_from_sentence(sentence: str) -> dict | None:
+def event_from_sentence(sentence: str, published=None) -> dict | None:
+    """published: the page's date, which gives the year of a day written without one ("Aug. 15")."""
     r = classify_event(sentence)
     if not r:
         return None
@@ -153,7 +165,7 @@ def event_from_sentence(sentence: str) -> dict | None:
     if m:
         what = "sentenced to " + m.group(1).strip()
     m2 = OFFENCE_RE.search(sentence)
-    if m2:
+    if m2 and not GENERIC_WHAT.match(m2.group(1).strip()):
         what = (what + "; " if what else "") + m2.group(1).strip()
     where = ""
     c = COURT_RE.search(sentence)
@@ -167,8 +179,7 @@ def event_from_sentence(sentence: str) -> dict | None:
     # ("Watts, who pleaded guilty on November 6, was sentenced on November 19" -> the sentence is November 19)
     kw = re.search((EVENTS if certainty == "fact" else POSSIBLE).get(ev, EVENTS[ev]), sentence, re.I)
     pos = kw.start() if kw else 0
-    spans = [(m.start(), parse_date(m.group(0))) for m in DATE_RE.finditer(sentence)]
-    spans = [(i, d) for i, d in spans if d]
+    spans = dated_spans(sentence, published)
     after = [d for i, d in spans if i >= pos]
     before = [d for i, d in spans if i < pos]
     when = after[0] if after else (before[-1] if before else None)
@@ -274,7 +285,7 @@ def bop_inmate(case, f: Fetcher, parent_id: str) -> list:
         if status != "mismatch" and age:
             # BOP lists the age NOW: exact = one anchor; within a year = approximate (weak); otherwise not him
             ok = identity.current_age_fits(ids, age)
-            now = identity.age_on(ids["born"], date.today()) if ids["born"] else None
+            now = identity.age_on(ids["born"], identity.today()) if ids["born"] else None
             why = [w for w in why if w not in ("name only", "no strong anchor") and "two are needed" not in w]
             anchors = [w for w in why if w in ("facility", "case number", "judge", "location", "known sentence")]
             if ok is False:
@@ -394,9 +405,19 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
     import records
     if case.profile != "crime":
         raise GuardrailError("record lookups are only available in the crime profile")
+    # F5 (retest 5): one "today" for the whole run, kept in the case so a replay decides ages the same way
+    case.meta.setdefault("run_date", date.today().isoformat())
+    identity.RUN_DATE = date.fromisoformat(case.meta["run_date"])
+    case.meta["record_budget"] = budget
+    try:
+        import trafilatura  # noqa: F401
+        has_traf = True
+    except ImportError:
+        has_traf = False
+    case.meta["extractor"] = "trafilatura" if getattr(f, "use_trafilatura", False) and has_traf else "builtin"
     ids = subject_identifiers(case)
     if ids["born"]:
-        today = date.today()
+        today = identity.today()
         if today.year - ids["born"].year - ((today.month, today.day) < (ids["born"].month, ids["born"].day)) < 18:
             raise GuardrailError("the subject is a minor: record lookups are refused")
     name = case.subject["name"]
@@ -459,6 +480,9 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
     # pages saved before the case facts were known are checked again with them (Wikipedia seeds court, judge,
     # case number, facility, custody state and sentence); a page that becomes a match gives its events and facts
     stats["reassessed"] = refresh_identity(case, f)
+    # F1 (retest 5): facts that independent verified news pages agree on (the case number, the facility) are learned
+    # BEFORE the docket and DOC steps, which need them
+    stats["agreed_facts"] = agreement_round(case, f)
     stats["bop"] = len(bop_inmate(case, f, rec.lead_id))
     links = discover.custody_links(case, rec.lead_id)
     steps = case.meta.get("steps") or {}
@@ -473,6 +497,22 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
     case.recompute_statuses()  # references must be verified before they can corroborate the article citing them
     stats["corroborated"] += discover.corroborate_cited(case)
     case.recompute_statuses()
+    late = agreement_round(case, f)  # pages verified only now can agree on more facts
+    if late:
+        for k, v in late.items():
+            stats["agreed_facts"].setdefault(k, []).extend(v)
+        discover.custody_links(case, rec.lead_id)
+        n_before = len(case.leads)
+        discover.court_docket(case, rec.lead_id)
+        if late.get("case_numbers"):
+            docket_documents(case, f, llm, rec.lead_id)
+            refresh_identity(case, f)
+        steps = case.meta.get("steps") or {}
+        stats["docket"].update({**(steps.get("court_docket") or {}), "links_added": stats["docket"]["links_added"]
+                                + len(case.leads) - n_before})
+        stats["custody"]["states_searched"] = steps.get("doc_lookup", [])
+        stats["corroborated"] += corroborate_all(case)
+        case.recompute_statuses()
     stats["pages"] = fetched
     sheet = write_sheet(case, llm)
     stats["sheet"] = str(sheet)
@@ -494,6 +534,61 @@ def verification_alarm(case) -> str:
     return (f"WARNING: 0 leads verified, but {len(matched)} identity-matched lead(s) exist (e.g. "
             f"{', '.join(l.lead_id for l in matched[:5])}). Something stopped verification: check that pages gave "
             f"text (raw/*.txt, 'extractor returned no text' notes) and run tools/check_watts.py --replay.")
+
+
+def agreement_round(case, f) -> dict:
+    """Corroborate, recompute statuses, learn the facts verified pages agree on (learn_agreed_facts), then re-check
+    identity with them: pages that now have two anchors become matches and record their facts. Returns new facts."""
+    from ingest import corroborate_all
+    corroborate_all(case)
+    case.recompute_statuses()
+    new = learn_agreed_facts(case)
+    if refresh_identity(case, f) or new:  # a page that states a known fact (the facility) can match on it now
+        corroborate_all(case)
+        case.recompute_statuses()
+    if corroborate_facts(case):
+        case.recompute_statuses()
+    return new
+
+
+def corroborate_facts(case) -> int:
+    """A fact lead (record:fact: case number, facility, sentence, prison term, date of birth) is corroborated by
+    another fact page (identity-matched, or verified by agreement) on a different domain that states the same value,
+    however it is worded ('18CR2003' = '2018CR2003'; Wikipedia's Dodge sentence = a news report of the move).
+    Returns the corroborations added."""
+    pages = _fact_pages(case)
+    names = subject_identifiers(case)["names"]
+    stated = []
+    for doc, text, raw_path, how in pages:
+        found = identity.facts_in(text.split("=== MAIN ARTICLE TEXT ===", 1)[-1], names)
+        src = next((e for e in case.evidence_for(doc.lead_id) if e.raw_sha256), None)
+        if src:
+            stated.append((doc, src, {(k, identity.fact_sig(k, v)) for k, vals in found.items() for v in vals}))
+    added = 0
+    for lead in sorted(case.leads.values(), key=lambda l: l.lead_id):
+        if lead.type != "claim" or "fact=" not in (lead.notes or "") or lead.status in ("verified", "dead", "not-subject"):
+            continue
+        pairs = re.findall(r"\bfact=([a-z_]+); value=([^;|]+)", lead.notes)
+        # every fact the sentence states must be stated by the other page; custody and its state follow from the
+        # facility, so they are not asked for separately when the facility is there
+        need = [(k, v.strip()) for k, v in pairs if not (k in ("custody", "custody_state")
+                                                          and any(x == "facilities" for x, _ in pairs))]
+        if not need:
+            continue
+        sigs_needed = {(k, identity.fact_sig(k, v)) for k, v in need}
+        label = "; ".join(f"{FACT_LABEL.get(k, k)}: {v}" for k, v in need)
+        own = registered_domain(lead.source_url)
+        have = {e.raw_file for e in case.evidence_for(lead.lead_id)}
+        for doc, src, sigs in stated:
+            if not sigs_needed <= sigs or registered_domain(doc.source_url) == own or src.raw_file in have:
+                continue
+            ev = case.add_evidence(lead.lead_id, src.url, "corroboration",
+                                   {"raw_file": src.raw_file, "sha256": src.raw_sha256, "fetched_at": src.fetched_at},
+                                   quote=f"same fact ({label}) stated by an independent source")
+            ev.tier = tier_of(doc.source_url)
+            have.add(src.raw_file)
+            added += 1
+    return added
 
 
 def refresh_identity(case, f, rounds: int = 3) -> int:
@@ -522,21 +617,30 @@ def refresh_identity(case, f, rounds: int = 3) -> int:
 
 
 FACT_LABEL = {"case_numbers": "Case number", "judges": "Judge", "courts": "Court", "facilities": "Custody facility",
-              "custody_state": "Custody state", "sentence": "Sentence"}
+              "custody_state": "Custody state", "sentence": "Sentence", "sentence_terms": "Prison term",
+              "dob": "Date of birth"}
 
 
-def learn_facts(case, doc, text: str, raw_path) -> dict:
-    """Case facts (case number, judge, court, custody facility, sentence) stated on an identity-matched page:
-    learned as identity anchors and recorded as fact leads quoting the page."""
+def learn_facts(case, doc, text: str, raw_path, allow=None) -> dict:
+    """Case facts (case number, judge, court, custody facility, sentence, prison terms, date of birth) stated on an
+    identity-matched page: learned as identity anchors and recorded as fact leads quoting the page. allow(key, value)
+    limits it to the facts other sources agree on (learn_agreed_facts)."""
     main = text.split("=== MAIN ARTICLE TEXT ===", 1)[-1]
-    new = identity.learn_case_facts(case, main)
+    new = identity.learn_case_facts(case, main, allow=allow, names=subject_identifiers(case)["names"])
     if not new:
         return new
     sents = sentences(main)
     for key, vals in new.items():
         for v in (vals if isinstance(vals, list) else [vals]):
             probe = identity.CODE_TO_STATE.get(v, v) if key == "custody_state" else v
+            if key == "dob":  # quote the sentence with the birth date as the page writes it
+                d = date.fromisoformat(v)
+                probe = next((x for x in sents if any(d == (dd.date() if hasattr(dd, "hour") else dd)
+                                                     for _, dd in dated_spans(x))), v)
             words = [w for w in re.findall(r"[a-z0-9]+", probe.lower()) if len(w) > 2][:3]
+            if key == "sentence_terms":  # "48 years ... pregnancy": the years and the count's key word
+                w = identity.CRIME_WORD_RE.search(v)
+                words = [v.split()[0], "years"] + ([w.group(0).lower()] if w else [])
             quote = next((x for x in sents if all(w in x.lower() for w in words)), "")
             if not quote and words:  # a short line (a court caption): quote the text around it, as on the page
                 flat = " ".join(main.split())
@@ -548,10 +652,9 @@ def learn_facts(case, doc, text: str, raw_path) -> dict:
                 continue
             cl = case.add_lead("claim", quote, [doc.lead_id], source_url=doc.source_url, found_by="record:fact",
                                confidence=0.7, notes=f"fact={key}; value={v}; identity=matched (from {doc.lead_id})")
-            if cl.found_by == "record:event":  # the same sentence is already a record event: keep it, tag the fact
-                if f"fact={key}" not in cl.notes:
-                    cl.notes += f"; fact={key}"
-            else:
+            if f"fact={key}" not in (cl.notes or ""):  # the sentence was already a claim (or a record event): tag it
+                cl.notes = (cl.notes + "; " if cl.notes else "") + f"fact={key}; value={v}"
+            if cl.found_by != "record:event":  # a record event keeps its label, with the fact tagged
                 cl.found_by = "record:fact"
             src = next((e for e in case.evidence_for(doc.lead_id) if e.raw_sha256), None)
             ev = case.add_evidence(cl.lead_id, src.url if src else doc.source_url, "source",
@@ -561,15 +664,76 @@ def learn_facts(case, doc, text: str, raw_path) -> dict:
     return new
 
 
+def _fact_pages(case) -> list:
+    """Fetched pages that may teach case facts: identity-matched pages, and established-news or official pages
+    verified by agreement (two or more of their facts agree with identity-matched sources). (doc, text, raw_path, how)"""
+    out = []
+    for doc in sorted(case.leads.values(), key=lambda l: l.lead_id):
+        if doc.type not in ("document", "mention") or doc.status in ("not-subject", "dead", "needs-public-confirm"):
+            continue
+        how = identity.parse_note(doc.notes)
+        if how == "matched":
+            pass
+        elif doc.status == "verified" and "verified by agreement" in doc.notes and tier_of(doc.source_url) in ("T1", "T2"):
+            how = "agreement"
+        else:
+            continue
+        raw_path = next((case.dir / e.raw_file for e in case.evidence_for(doc.lead_id) if e.raw_file), None)
+        if not raw_path or not raw_path.exists():
+            continue
+        text = raw_path.read_text(encoding="utf-8", errors="replace").split("\n---\n", 1)[-1]
+        out.append((doc, text, raw_path, how))
+    return out
+
+
+def learn_agreed_facts(case) -> dict:
+    """F1 (retest 5): case facts from pages verified by agreement. Such a page has the subject's name and agrees with
+    matched sources, but only one identity anchor, so its facts are not taken on its word alone: a value is learned
+    when two or more independent domains among the fact pages state it (or a matched page already taught it). Once
+    learned (a case number, the facility), it is an anchor: the next identity pass matches those pages on two anchors,
+    and only then are their own facts recorded and credited. Returns the newly learned facts."""
+    pages = _fact_pages(case)
+    names = subject_identifiers(case)["names"]
+    known = case.meta.get("case_facts") or {}
+    seen: dict[tuple[str, str], set] = {}
+    stated: dict[str, dict] = {}
+    for doc, text, raw_path, how in pages:
+        main = text.split("=== MAIN ARTICLE TEXT ===", 1)[-1]
+        found = identity.facts_in(main, names)
+        stated[doc.lead_id] = found
+        dom = registered_domain(doc.source_url)
+        for key, vals in found.items():
+            for v in vals:
+                seen.setdefault((key, identity.fact_sig(key, v)), set()).add(dom)
+    agreed = {k for k, doms in seen.items() if len(doms) >= 2}
+    for key, vals in known.items():
+        for v in (vals if isinstance(vals, list) else [vals]):
+            agreed.add((key, identity.fact_sig(key, v)))
+
+    def allow(key, val):
+        return (key, identity.fact_sig(key, val)) in agreed
+    new: dict = {}
+    for doc, text, raw_path, how in pages:
+        if how != "agreement" or not stated.get(doc.lead_id):
+            continue
+        main = text.split("=== MAIN ARTICLE TEXT ===", 1)[-1]
+        got = identity.learn_case_facts(case, main, allow=allow, names=names)  # anchors only; no fact leads yet
+        for key, vals in got.items():
+            for v in (vals if isinstance(vals, list) else [vals]):
+                new.setdefault(key, []).append(v)
+                doc.notes += f"; fact {key}={v} agreed by {len(seen.get((key, identity.fact_sig(key, v)), ()))} domains"
+    return new
+
+
 def _page_events(case, f: Fetcher, ids, url: str, doc, tier: str, text: str, raw_path, status: str) -> int:
     """Record events (arrest, charge, plea, sentence...) from one fetched page, tagged with its identity verdict."""
     main = text.split("=== MAIN ARTICLE TEXT ===", 1)[-1]
     published = identity.source_date(text, url)
     events = 0
     for s in sentences(main):
-        if not mentions(s, ids["names"]) and not re.match(r"(?i)(he|she|they)\b", s):
-            continue
-        e = event_from_sentence(s)
+        if not mentions(s, ids["names"]):
+            continue  # an event needs a sentence that names the subject (retest 5, F3); "He was…" alone is not enough
+        e = event_from_sentence(s, published)
         if not e:
             continue
         if e["ages"] and all(a < 18 for a in e["ages"]):

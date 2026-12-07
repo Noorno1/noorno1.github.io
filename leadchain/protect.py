@@ -95,10 +95,29 @@ def subject_hash_keys(subject_names: list[str]) -> set[str]:
     return keys
 
 
+def common_keys() -> set[str]:
+    return {_h(w) for w in COMMON}
+
+
+def clean_name(name: str) -> str:
+    """The name with leading/trailing common words dropped ('The Nate Smith' -> 'Nate Smith'), or '' when what is
+    left still holds a common word or is not written like a name ('The two' -> '', 'The Denver Post' -> '')."""
+    words = [w for w in (name or "").split()]
+    while words and (words[0] in COMMON or words[0].rstrip(".") in COMMON):
+        words.pop(0)
+    while words and (words[-1] in COMMON or words[-1].rstrip(".") in COMMON):
+        words.pop()
+    if not words or any(w in COMMON for w in words):
+        return ""
+    if not all(re.fullmatch(r"[A-Z][a-z][A-Za-z'’-]*", w) for w in words):
+        return ""
+    return " ".join(words)
+
+
 def purge_subject(hashes: dict, subject_names: list[str]) -> int:
     """Drop redact-list entries that match the subject (a case written by an older version could hold "Watts" as
-    "[victim]"). Returns how many entries were removed."""
-    bad = [k for k in list(hashes) if k in subject_hash_keys(subject_names)]
+    "[victim]") or a common word ("The" as "[witness]": retest 5, F6). Returns how many entries were removed."""
+    bad = [k for k in list(hashes) if k in subject_hash_keys(subject_names) or k in common_keys()]
     for k in bad:
         hashes.pop(k, None)
     return len(bad)
@@ -126,7 +145,7 @@ def detect(text: str, subject_names: list[str], review: list | None = None) -> l
     t = " ".join(text.split())
 
     def add(name: str, role: str, at: int = -1):
-        name = " ".join(name.split())
+        name = clean_name(" ".join(name.split()))  # a name match is required: "The two" is not a person
         if not name or fold(name) in subj or name in _STOP:
             return
         if is_subject_name(name, subject_names):
@@ -187,7 +206,7 @@ def detect(text: str, subject_names: list[str], review: list | None = None) -> l
 def variants(name: str, subject_names: list[str]) -> list[str]:
     """Full name, first name, and the surname when it is not the subject's (children share the subject's surname)."""
     parts = name.split()
-    out = [name]
+    out = [name] if clean_name(name) else []
     subj_tokens = subject_tokens(subject_names)
     if len(parts) >= 2:
         if fold(_plainword(parts[0])) not in subj_tokens:
@@ -196,7 +215,7 @@ def variants(name: str, subject_names: list[str]) -> list[str]:
             out.append(parts[-1])
     if _plainword(name) != name:
         out += [_plainword(v) for v in out]
-    return list(dict.fromkeys(out))
+    return [v for v in dict.fromkeys(out) if v not in COMMON and len(v) > 2]
 
 
 def context_key(surname: str) -> str:
@@ -233,6 +252,12 @@ def remember(case, found: list[tuple[str, str]]) -> int:
 _TITLE = set("""Neighbor Neighbour Friend Witness Victim Officer Detective Agent Brother Sister Father Mother Aunt Uncle
 Cousin Grandmother Grandfather Daughter Son Wife Husband Mr Mrs Ms Miss Dr Judge Sheriff Deputy Sergeant Captain
 Lieutenant Trooper Reporter Lawyer Attorney""".split()) | _STOP
+# capitalised words that are never a protected person's name on their own ("The two met in 2010": retest 5, F6)
+COMMON = _TITLE | set("""This That These Those There Then When Where While After Before During Since Until Two Three
+Four Five One Both Some Many Most All Any Each Every Other Another We You I Our Your My Not No Yes So If As To Than
+Update Updated Read More Watch Share Related Photo Video Image Advertisement Click Subscribe Sign Here What Who Why
+How Which Today Yesterday Tomorrow Now Later Also However Meanwhile According Lawyers Officials Family Families
+Prosecution Defense Defence Jury Jurors Times Post Tribune Herald Daily""".split())
 _CAND = re.compile(r"[A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*){0,2}")
 # a shared surname is protected only in these contexts ("Mrs. Watts", "the victim, Watts", "victims Watts")
 _CTX = re.compile(r"\b((?:Mrs|Ms|Miss)\.?\s+|(?i:the\s+)?(?i:victims?)\s*,?\s+)([A-Z][\w'’-]+?)((?:'s|’s|')?)(?![\w'’-])")
@@ -283,7 +308,7 @@ def redact(text: str, hashes: dict, plain: list[dict] | None = None) -> tuple[st
                 if mm:
                     span = span[:-1] + [mm.group(1)]
                     suffix = mm.group(2)
-                label = _lookup(hashes, " ".join(span))
+                label = _lookup(hashes, " ".join(span)) if not (k == 1 and span[0] in COMMON) else None
                 if label:
                     # "Frank Rzucek" where only the surname is listed: the first name before it goes with it
                     if k == 1 and out and re.fullmatch(NAME, out[-1][0]) and out[-1][0] not in _TITLE \
@@ -376,6 +401,15 @@ def scan(case, extra: dict[str, str] | None = None) -> dict:
         for p in sorted(case.dir.glob(g)):
             if ".bak-" not in p.name:
                 texts[str(p.relative_to(case.dir))] = p.read_text(encoding="utf-8", errors="replace")
+    # the replay tape (retest 5, F5): answers are stored redacted; the scan proves it
+    import gzip
+    for p in sorted((case.dir / "raw" / "tape").glob("*")) if (case.dir / "raw" / "tape").is_dir() else []:
+        try:
+            raw = p.read_bytes()
+            texts[str(p.relative_to(case.dir))] = (gzip.decompress(raw) if p.suffix == ".gz" else raw).decode(
+                "utf-8", errors="replace")
+        except (OSError, EOFError):
+            continue
     for name, txt in (extra or {}).items():
         texts[name] = txt
     for name, txt in texts.items():

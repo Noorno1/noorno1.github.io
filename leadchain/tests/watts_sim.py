@@ -129,8 +129,9 @@ GDELT = json.dumps({"articles": [
      "title": "Child killer Christopher Watts arrested unlawfully at large", "seendate": "20230510T000000Z"},
     {"url": "https://www.stcatharinesstandard.ca/news/2023/05/10/child-killer-arrested.html",
      "title": "Child killer Christopher Watts arrested unlawfully at large", "seendate": "20230510T000000Z"},
+    # retest 5, F4 (L0139): the title names no place and the page refuses automated fetches (403)
     {"url": "https://ottawasun.com/news/local-news/sex-offender-christopher-watts",
-     "title": "Ottawa police warn public about sex offender Christopher Watts", "seendate": "20210301T000000Z"},
+     "title": "Police warn public about high-risk sex offender Christopher Watts", "seendate": "20210301T000000Z"},
 ]}).encode()
 WAYBACK_CBS = json.dumps({"archived_snapshots": {"closest": {"available": True, "url": CBS_ARCHIVE,
                                                              "timestamp": "20180822000000", "status": "200"}}}).encode()
@@ -150,6 +151,7 @@ ROUTES = [
     ("coloradoan.com/story", 403, 200, COLORADOAN_P),         # L0057: refuses the tool, opens for a browser UA
     ("cbsnews.com/news", 402, 402, b"<html>subscribe</html>"),  # L0035: paywalled; archive.org has a copy
     ("kdvr.com/news", 406, 406, b"<html>not acceptable</html>"),  # L0040: refused, no copy
+    ("ottawasun.com", 403, 403, b"<html>Access denied</html>"),
     ("nationalpost.com", 404, 404, b""), ("heavy.com", 410, 410, b""),
     ("people.com/crime", 429, 429, b"<html>too many requests</html>"),
     ("denverpost.com/2018/12/05", 200, 200, DP_CUSTODY_P),
@@ -169,7 +171,7 @@ def fake_get(url, headers=None, timeout=None):
     return 404, "text/html", b"", url
 
 
-def run(base: Path, slug: str = "christopher-watts-record", llm=None, trafilatura: bool = False):
+def run(base: Path, slug: str = "christopher-watts-record", llm=None, trafilatura: bool = False, tape: bool = False):
     """The `./lc lookup --name "Christopher Watts" --alias "Chris Watts" --alias "Christopher Lee Watts"
     --dob 1985-05-16 --location "Frederick, Colorado"` run, against the simulated network. Returns (case, stats)."""
     from unittest import mock
@@ -191,7 +193,15 @@ def run(base: Path, slug: str = "christopher-watts-record", llm=None, trafilatur
         f.robots_allows = lambda u: True
         f.sleep = lambda s: None
         f.use_trafilatura = trafilatura  # off by default: the built-in extractor alone must carry the run
-        stats = crimerecord.run(c, f, llm or LLM(enabled=False), budget=40)
+        llm = llm or LLM(enabled=False)
+        if tape:  # as ./lc lookup does (retest 5, F5): record the run for an exact replay
+            from datetime import date
+            c.meta["run_date"] = date.today().isoformat()
+            c.meta["pre_run_leads"] = len(c.leads)
+            f.start_tape()
+            if llm.enabled:
+                llm.start_tape(c)
+        stats = crimerecord.run(c, f, llm, budget=40)
         c.save()
         report.write(c)
         graph.write(c)

@@ -148,7 +148,7 @@ def list_colorado_documents(case, f, limit: int = 60) -> tuple[list[dict], list[
                          "kind": kind_of(title), "source": "Colorado Judicial Branch (cases of interest)"})
         # the newer site: files whose name carries the case number
         num = fo["case_number"]
-        rx = "|".join(re.escape(x) for x in {num, num[2:], f"{num[2:4]}CR{num[6:]}"})
+        rx = "|".join(re.escape(x) for x in dict.fromkeys([num, num[2:], f"{num[2:4]}CR{num[6:]}"]))  # fixed order: the URL is a replay key
         rows = _cdx_rows(f, {"url": NEW_SITE, "matchType": "prefix", "output": "json",
                              "fl": "timestamp,original,mimetype,statuscode",
                              "filter": [f"original:(?i).*({rx}).*", "statuscode:200"], "collapse": "urlkey",
