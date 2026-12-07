@@ -185,7 +185,11 @@ def evaluate(c, key: dict, pdf_text: str | None = None) -> dict:
 
 
 def main(slug: str = "christopher-watts-record", key_path: str | Path | None = DEFAULT_KEY) -> int:
-    c = Case(slug)
+    try:
+        c = Case(slug)
+    except FileNotFoundError:
+        print(f"FAIL: no case '{slug}' yet. Run the ./lc lookup command first; it creates the case.")
+        return 2
     c.recompute_statuses()
     checks = structural(c)
     res = None
@@ -259,6 +263,9 @@ def replay(case_dir: str | Path, key_path: str | Path | None = DEFAULT_KEY, work
     case_dir = Path(case_dir)
     if not case_dir.is_absolute() and not case_dir.exists():
         case_dir = config.CASES_DIR / case_dir
+    if not (case_dir / "case.json").exists():
+        print(f"FAIL: no case at {case_dir}. Run the ./lc lookup command first; it creates the case.")
+        return 2
     live = json.loads((case_dir / "case.json").read_text())
     subj = live.get("subject", {})
     get, pages = _replay_network(case_dir)
