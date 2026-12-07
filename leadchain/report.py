@@ -27,6 +27,8 @@ def is_fact(lead) -> bool:
     ident = parse_note(lead.notes)
     if ident and ident != "matched":
         return False
+    if lead.found_by == "record:event" and "certainty=possible" in (lead.notes or ""):
+        return False  # "could face life", or a page published before the plea: not a fact
     return not (lead.found_by == "record:event" and ident != "matched")
 
 

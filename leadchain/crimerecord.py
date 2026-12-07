@@ -38,18 +38,47 @@ from sources import ddg_available, ddg_search, gdelt_articles
 from store import NAMESAKE_LABEL, now_iso, safe_write
 from tiers import is_aggregator, registered_domain, tier_of
 
-EVENTS = OrderedDict([  # most specific first
-    ("sentence", r"\b(sentenced|was given (?:a )?(?:life|\d+)|years? (?:in|behind) (?:prison|bars)|life (?:in prison|without parole|sentence)|death sentence|verurteilt zu|condamné à|condenado a)\b"),
-    ("conviction", r"\b(convicted|found guilty|guilty verdict|jury found him guilty|jury found her guilty|schuldig gesprochen|reconnu coupable|declarado culpable)\b"),
-    ("acquittal", r"\b(acquitted|found not guilty|not guilty verdict|charges (?:were )?(?:dropped|dismissed)|case was dismissed|freigesprochen|acquitté|absuelto)\b"),
-    ("plea", r"\b(pleaded|pled|plea deal|plea agreement|plea bargain)\b"),
-    ("charge", r"\b(charged with|indicted|faces? (?:\w+ )?charges?|accused of|counts? of|angeklagt|inculpé|mis en examen|acusado de|imputado)\b"),
-    ("arrest", r"\b(arrested|taken into custody|booked into|apprehended|detained|surrendered to|festgenommen|arrêté|interpellé|detenido|arrestato)\b"),
-    ("wanted", r"\b(wanted|red notice|fugitive|most wanted|at large|on the run|warrant (?:was )?issued)\b"),
-    ("trial", r"\b(trial|jury selection|testified|testimony)\b"),
-    ("appeal", r"\b(appeal(?:ed|s)?|appellate)\b"),
-    ("release", r"\b(released from|paroled|granted parole|released on bail|posted bond|freed)\b"),
+# Events stated as FACTS, by sentence context (not bare keywords): "he wanted to start a new life" is not a
+# Wanted notice, "pleaded for his family's return" is not a court plea, "life without parole" alone is not a
+# sentence being handed down. Most specific first.
+EVENTS = OrderedDict([
+    ("sentence", r"(?<!be )\bsentenced\b|\bwas given (?:a )?(?:life|\d+)|\b(?:is|was|are|were|been|now) serving\b[^.;]{0,40}?\b(?:life|years?|sentences?|terms?)\b|"
+                 r"\b(?:received|handed|imposed)\b[^.;]{0,40}?\b(?:life (?:sentences?|terms?|in prison|without)|years? in prison|death sentence)|"
+                 r"\bverurteilt zu|\bcondamné à|\bcondenado a"),
+    ("conviction", r"\b(?:convicted|found guilty|guilty verdict|jury found (?:him|her) guilty|schuldig gesprochen|reconnu coupable|declarado culpable)\b"),
+    ("acquittal", r"\b(?:acquitted|found not guilty|not guilty verdict|charges (?:were )?(?:dropped|dismissed)|case was dismissed|freigesprochen|acquitté|absuelto)\b"),
+    ("plea", r"\b(?:pleaded|pled|pleads|pleading)\s+(?:not\s+)?(?:guilty|no contest)\b|\bentered (?:a )?(?:guilty |not guilty )?plea\b|"
+             r"\bplea (?:deal|agreement|bargain)\b|\bguilty pleas?\b|\bchanged (?:his|her) plea\b"),
+    ("charge", r"\b(?:charged with|indicted|faces? (?:\w+ )?(?:charges?|counts?)|accused of|counts? of|angeklagt|inculpé|mis en examen|acusado de|imputado)\b"),
+    ("arrest", r"\b(?:arrested|taken into custody|booked into|apprehended|detained|surrendered to|festgenommen|arrêté|interpellé|detenido|arrestato)\b"),
+    ("wanted", r"\b(?:is|was|are|were|remains?|been|being)\s+wanted\s+(?:by|for|in connection)\b|"
+               r"\bwanted\s+by\s+(?:the\s+)?(?:police|fbi|authorities|u\.?s\.?\s+marshals|marshals|interpol|sheriff|law enforcement|detectives)\b|"
+               r"\bwanted\s+for\s+(?:questioning|murder|manslaughter|robbery|assault|fraud|kidnapping|the (?:murder|killing|death|shooting))\b|"
+               r"\bmost wanted\b|\bwanted (?:poster|notice|list|fugitive)\b|\bred notice\b|\bfugitive\b|\bon the run\b|"
+               r"\b(?:is|was|remains?|still)\s+at large\b|\b(?:arrest )?warrant (?:was )?issued\b"),
+    ("trial", r"\b(?:stood trial|went on trial|on trial|trial (?:began|started|opened|ended)|jury selection|testified)\b"),
+    ("appeal", r"\b(?:appealed|filed an appeal|appeals court|appellate court)\b"),
+    ("release", r"\b(?:released from (?:prison|jail|custody)|paroled|granted parole|released on bail|posted bond|freed from)\b"),
 ])
+# Events that are only POSSIBLE or in the future ("could face a life sentence", "will be sentenced", "if convicted").
+POSSIBLE = OrderedDict([
+    ("sentence", r"\b(?:could|may|might|would|will|can)\s+(?:\w+\s+){0,2}(?:face|get|receive|serve|spend|be sentenced)\b[^.;]{0,50}?\b(?:life|years?|death|sentences?|prison)\b|"
+                 r"\bfac(?:es|ing|ed)\s+(?:\w+\s+){0,4}(?:life|years?|the death penalty|death|(?:a |the )?(?:maximum |possible )?sentences?|prison)\b|"
+                 r"\b(?:to be|will be|is scheduled to be|set to be|expected to be)\s+sentenced\b|\bawait(?:s|ing|ed)? sentencing\b|"
+                 r"\bsentencing (?:is |was )?(?:scheduled|set)\b|\bseek(?:s|ing)? (?:the death penalty|a life sentence|life)\b"),
+    ("conviction", r"\bif (?:he is |she is |they are )?convicted\b|\b(?:could|may|might|would|will) be convicted\b|"
+                   r"\b(?:a|any) conviction (?:could|would|may|might|carries)\b"),
+    ("plea", r"\b(?:could|may|might|would|will|expected to|is set to|plans? to)\s+(?:\w+\s+){0,2}(?:plead|enter a plea)\b"),
+    ("charge", r"\b(?:could|may|might|would|will) be charged\b|\b(?:expected|likely) to be charged\b"),
+    ("arrest", r"\b(?:could|may|might|would|will) be arrested\b"),
+])
+HEDGE = re.compile(r"(?i)\b(?:could|may|might|would|will|shall|faces?|facing|if|unless|whether|expected to|plans? to|"
+                   r"set to|scheduled to|due to|likely to|possible|possibly|potential(?:ly)?|seeks?|seeking|to be|awaits?|"
+                   r"awaiting|allegedly)\b[^,;:]*$")
+NEGATION = re.compile(r"(?i)\b(?:not|never|no longer|without being|denied (?:being|that)|refused to be)\b[^,;:]*$")
+POSSIBLE_LABEL = {"sentence": "Possible sentence (not a fact)", "conviction": "Possible conviction (not a fact)",
+                  "plea": "Possible plea (not a fact)", "charge": "Possible charge (not a fact)",
+                  "arrest": "Possible arrest (not a fact)"}
 EVENT_LABEL = {"sentence": "Sentenced", "conviction": "Convicted", "acquittal": "Acquitted / dropped", "plea": "Plea",
                "charge": "Charged", "arrest": "Arrested", "wanted": "Wanted", "trial": "Trial", "appeal": "Appeal",
                "release": "Released"}
@@ -78,17 +107,45 @@ def identity_match(ids, text: str, when: date | None = None, url: str = "") -> t
 
 
 # ---------------------------------------------------------------- event extraction
-def classify(sentence: str) -> str | None:
+def classify_event(sentence: str) -> tuple[str, str] | None:
+    """(event, 'fact' | 'possible') from the sentence's context, or None.
+
+    A keyword counts as a fact only when it is not hedged in its clause by a modal or future word (could, may,
+    would, will, faces, if, expected to...) and not negated. Possible/future phrasing ("could face a life
+    sentence", "is scheduled to be sentenced") gives a 'possible' event, never a fact."""
+    facts, possible = [], []
     for ev, pat in EVENTS.items():
+        for m in re.finditer(pat, sentence, re.I):
+            before = sentence[max(0, m.start() - 60):m.start()]
+            if NEGATION.search(before) and not re.match(r"(?i)pleaded|pled|pleads", m.group(0)):
+                continue
+            if HEDGE.search(before):
+                possible.append(ev)
+                continue
+            facts.append(ev)
+            break
+    for ev, pat in POSSIBLE.items():
         if re.search(pat, sentence, re.I):
-            return ev
+            possible.append(ev)
+    if facts:
+        return facts[0], "fact"  # EVENTS order = most specific first
+    if possible:
+        order = list(EVENTS)
+        return sorted(possible, key=order.index)[0], "possible"
     return None
 
 
+def classify(sentence: str) -> str | None:
+    """The event a sentence states as a fact (None for possible/future events and non-events)."""
+    r = classify_event(sentence)
+    return r[0] if r and r[1] == "fact" else None
+
+
 def event_from_sentence(sentence: str) -> dict | None:
-    ev = classify(sentence)
-    if not ev:
+    r = classify_event(sentence)
+    if not r:
         return None
+    ev, certainty = r
     what = ""
     m = SENTENCE_RE.search(sentence) if ev == "sentence" else None
     if m:
@@ -113,8 +170,8 @@ def event_from_sentence(sentence: str) -> dict | None:
     else:
         approx = False
     ages = [int(a or b) for a, b in AGE_RE.findall(sentence) if (a or b)]
-    return {"event": ev, "what": what[:200], "where": where[:120], "when": when, "approx": approx,
-            "ages": ages, "sentence": sentence}
+    return {"event": ev, "certainty": certainty, "what": what[:200], "where": where[:120], "when": when,
+            "approx": approx, "ages": ages, "sentence": sentence}
 
 
 # ---------------------------------------------------------------- photos
@@ -409,6 +466,7 @@ def learn_facts(case, doc, text: str, raw_path) -> dict:
 def _page_events(case, f: Fetcher, ids, url: str, doc, tier: str, text: str, raw_path, status: str) -> int:
     """Record events (arrest, charge, plea, sentence...) from one fetched page, tagged with its identity verdict."""
     main = text.split("=== MAIN ARTICLE TEXT ===", 1)[-1]
+    published = identity.source_date(text, url)
     events = 0
     for s in sentences(main):
         if not mentions(s, ids["names"]) and not re.match(r"(?i)(he|she|they)\b", s):
@@ -418,9 +476,13 @@ def _page_events(case, f: Fetcher, ids, url: str, doc, tier: str, text: str, raw
             continue
         if e["ages"] and all(a < 18 for a in e["ages"]):
             continue  # juvenile record: excluded
-        note = (f"event={e['event']}; what={e['what']}; where={e['where']}; "
-                f"when={e['when'].date().isoformat() if e['when'] else ''}{' (year only)' if e['approx'] else ''}; "
-                f"identity={status}")
+        when = e['when'].date() if e['when'] else None
+        certainty = e["certainty"]
+        if certainty == "fact" and when and published and when > published and not e["approx"]:
+            certainty = "possible"  # a date after the page was published: a scheduled (future) event
+        note = (f"event={e['event']}; certainty={certainty}; what={e['what']}; where={e['where']}; "
+                f"when={when.isoformat() if when else ''}{' (year only)' if e['approx'] else ''}; "
+                f"published={published.isoformat() if published else ''}; identity={status}")
         cl = case.add_lead("claim", s, [doc.lead_id], source_url=url, found_by="record:event",
                            confidence=0.7 if status == "matched" else 0.35, notes=note)
         cl.found_by, cl.notes = "record:event", case.clean(note)  # also when the sentence was already a claim
@@ -449,7 +511,8 @@ def _events(case):
 
 
 def suggest_role(case) -> str:
-    rows = [(l, kv) for l, kv in _events(case) if kv.get("identity") == "matched" and l.status == "verified"]
+    rows = [(l, kv) for l, kv in _events(case) if kv.get("identity") == "matched" and l.status == "verified"
+            and kv.get("certainty", "fact") == "fact"]
     kinds = {kv.get("event") for _, kv in rows}
     if kinds & {"conviction", "sentence"}:
         return "convicted"
@@ -458,9 +521,59 @@ def suggest_role(case) -> str:
     return ""
 
 
+def event_label(kv: dict) -> str:
+    ev = kv.get("event")
+    if kv.get("certainty") == "possible":
+        return POSSIBLE_LABEL.get(ev, f"Possible {ev} (not a fact)")
+    return EVENT_LABEL.get(ev, ev or "—")
+
+
+GUILTY_PLEA = re.compile(r"(?i)\b(?:pleaded|pled|pleads)\s+guilty\b|\bguilty pleas?\b|\bplea (?:deal|agreement)\b")
+
+
+def resolve_timeline(case, rows=None) -> dict:
+    """Known case dates from the matched, verified facts (the guilty plea / conviction date), then: a conviction or
+    sentence taken from a page PUBLISHED BEFORE that date cannot be a fact; it is demoted to 'possible' (the lead's
+    note says why). Returns {'plea': date|None, 'demoted': [lead ids], 'timeline': [(date, event, lead)]}."""
+    from datetime import date as _d
+    rows = rows if rows is not None else _events(case)
+
+    def day(x):
+        try:
+            return _d.fromisoformat((x or "")[:10])
+        except ValueError:
+            return None
+    ok = [(l, kv) for l, kv in rows if kv.get("identity") == "matched" and l.status == "verified"
+          and kv.get("certainty", "fact") == "fact"]
+    pleas = [day(kv.get("when")) for l, kv in ok if "year only" not in kv.get("when", "") and day(kv.get("when"))
+             and (kv.get("event") == "conviction" or (kv.get("event") == "plea" and GUILTY_PLEA.search(l.summary)
+                                                       and not re.search(r"(?i)not guilty", l.summary)))]
+    plea = min(pleas) if pleas else None
+    demoted = []
+    for l, kv in rows:
+        pub = day(kv.get("published"))
+        if plea and pub and pub < plea and kv.get("event") in ("conviction", "sentence") \
+                and kv.get("certainty", "fact") == "fact":
+            kv["certainty"] = "possible"
+            reason = f"published {pub.isoformat()}, before the guilty plea on {plea.isoformat()}"
+            if "certainty=" in l.notes:
+                l.notes = l.notes.replace("certainty=fact", "certainty=possible", 1)
+            else:
+                l.notes = l.notes.replace(f"event={kv['event']};", f"event={kv['event']}; certainty=possible;", 1)
+            if "demoted=" not in l.notes:
+                l.notes += f"; demoted={reason}"
+            demoted.append(l.lead_id)
+    timeline = sorted(((day(kv.get("when")), kv.get("event"), l) for l, kv in ok
+                       if kv.get("certainty", "fact") == "fact" and day(kv.get("when"))), key=lambda x: (x[0], x[2].lead_id))
+    return {"plea": plea, "demoted": demoted, "timeline": timeline}
+
+
 def record_digest(case) -> dict:
     """Matched, verified events merged by (event, month, offence), the unconfirmed rest, and an overall status."""
     rows = _events(case)
+    tl = resolve_timeline(case, rows)
+    possible = [(l, kv) for l, kv in rows if kv.get("certainty") == "possible" and l.status != "not-subject"]
+    rows = [(l, kv) for l, kv in rows if kv.get("certainty", "fact") == "fact"]
     matched = [(l, kv) for l, kv in rows if kv.get("identity") == "matched" and l.status == "verified"]
     unconf = [(l, kv) for l, kv in rows if (l, kv) not in matched]
     namesake = [(l, kv) for l, kv in unconf if kv.get("identity") != "matched" and l.status != "not-subject"]
@@ -487,7 +600,11 @@ def record_digest(case) -> dict:
         status = "Wanted (public notice). Not a conviction."
     else:
         status = "No matched record found in the sources searched. This does not prove there is no record."
+    if tl["timeline"]:
+        d, ev, _ = tl["timeline"][-1]
+        status += f" Latest event: {EVENT_LABEL.get(ev, ev)} on {d.isoformat()}."
     return {"status": status, "merged": merged, "unconfirmed": unconf, "namesakes": namesake, "pending": pending,
+            "possible": possible, "timeline": tl["timeline"], "plea_date": tl["plea"], "demoted": tl["demoted"],
             "ids": subject_identifiers(case), "verified_events": len(matched),
             "searched": bool(rows) or any(l.found_by.startswith("record") for l in case.leads.values())}
 
@@ -545,6 +662,15 @@ def write_sheet(case, llm=None):
                 L.append(f"  - {c.summary}")
     if not agg:
         L.append("_None found._")
+    L += ["", "## Possible or future events (not facts)", "",
+          "The source says the event could happen, was scheduled, or the page was published before the guilty plea. "
+          "Never counted as a record event.", ""]
+    for l, kv in dg["possible"][:30]:
+        why = re.search(r"demoted=([^;|]+)", l.notes)
+        L.append(f"- {event_label(kv)}: “{l.summary[:200]}” ({l.source_tier}, {l.status}"
+                 f"{'; ' + why.group(1).strip() if why else ''}) <{l.source_url}>")
+    if not dg["possible"]:
+        L.append("_None._")
     L += ["", "## Matched to the subject but not yet verified", ""]
     for l, kv in dg["pending"][:30]:
         L.append(f"- {EVENT_LABEL.get(kv.get('event'), kv.get('event'))}: “{l.summary[:200]}” "

@@ -80,6 +80,15 @@ class Response:
         return json.loads(self.body.decode("utf-8", errors="replace"))
 
 
+# navigation, "read more", related-story and teaser blocks: never part of the article (their headlines are not facts)
+NAV_TAGS = {"nav", "aside", "footer", "form", "button", "select"}
+NAV_ATTR = re.compile(r"(?i)(?:^|[\s_-])(?:related|read-?more|recommend\w*|teaser\w*|sidebar|trending|more-?(?:stories|news|from|on)|"
+                      r"promo\w*|newsletter|outbrain|taboola|most-?(?:read|popular|viewed)|also-?(?:like|read)|you-?may|"
+                      r"breadcrumbs?|share|social|nav\w*|menu|footer|header-?nav|top-?stories|latest-?(?:news|stories)|"
+                      r"widget|carousel|rail|ad-?slot|advert\w*|subscribe|paywall|comments?)(?:$|[\s_-])")
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+
 class _Extractor(HTMLParser):
     SKIP = {"script", "style", "noscript", "svg", "head", "template", "iframe"}
     BLOCK = {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section",
@@ -89,11 +98,19 @@ class _Extractor(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.base, self.parts, self.links, self.meta, self.images = base, [], [], {}, []
         self._skip, self._title, self.title, self._a = 0, False, "", None
+        self._nav: list[list] = []  # [tag, depth] of an open navigation / related block
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         if tag in self.SKIP and tag != "head":
             self._skip += 1
+        if tag not in VOID:
+            if tag in NAV_TAGS or (tag not in ("html", "body", "article", "main")
+                                   and NAV_ATTR.search(f"{a.get('class') or ''} {a.get('id') or ''} {a.get('role') or ''} "
+                                                       f"{a.get('aria-label') or ''}".replace("navigation", "nav"))):
+                self._nav.append([tag, 1, []])
+            elif self._nav and self._nav[-1][0] == tag:
+                self._nav[-1][1] += 1
         if tag == "title":
             self._title = True
         if tag == "meta":
@@ -109,18 +126,26 @@ class _Extractor(HTMLParser):
         if tag == "a" and a.get("href"):
             self._a = [urllib.parse.urljoin(self.base, a["href"]), ""]
         if tag in self.BLOCK:
-            self.parts.append("\n")
+            self._out().append("\n")
+
+    def _out(self) -> list:
+        return self._nav[-1][2] if self._nav else self.parts
 
     def handle_endtag(self, tag):
         if tag in self.SKIP and tag != "head" and self._skip:
             self._skip -= 1
+        if tag in self.BLOCK:
+            self._out().append("\n")
+        if self._nav and self._nav[-1][0] == tag:
+            self._nav[-1][1] -= 1
+            if self._nav[-1][1] <= 0:
+                closed = self._nav.pop()
+                self._close_nav(closed[0], closed[2])
         if tag == "title":
             self._title = False
         if tag == "a" and self._a:
             self.links.append((self._a[0], self._a[1].strip()[:120]))
             self._a = None
-        if tag in self.BLOCK:
-            self.parts.append("\n")
 
     def handle_data(self, data):
         if self._title:
@@ -128,7 +153,19 @@ class _Extractor(HTMLParser):
             return
         if self._skip:
             return
-        self.parts.append(data)
+        if self._a is not None:
+            self._a[1] += data
+        self._out().append(data)  # inside a flagged block: held back, decided when the block closes
+
+    def _close_nav(self, tag: str, buf: list):
+        """A class/id-flagged block (e.g. 'layout has-sidebar') can wrap the article itself: keep it when it is
+        long prose; drop headline lists, menus and teasers. <nav>/<aside>/<footer> are always dropped."""
+        txt = "".join(buf)
+        if tag in NAV_TAGS:
+            return
+        prose = [x for x in re.split(r"(?<=[.!?])\s+", " ".join(txt.split())) if len(x) > 80]
+        if len(txt) > 1200 and len(prose) >= 3:
+            self._out().append("\n" + txt + "\n")
         if self._a is not None:
             self._a[1] += data
 

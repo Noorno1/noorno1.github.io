@@ -34,9 +34,44 @@ SOCIAL_HOSTS = {
 }
 
 
+NAV_HEAD = re.compile(r"(?i)^\W*(?:read more|read next|related(?: stories| articles| coverage| content| news| links)?|"
+                      r"recommended(?: for you| stories)?|more (?:from|on|stories|news|coverage)|also read|see also|"
+                      r"you (?:may|might) also like|trending(?: now| stories)?|most (?:read|popular|viewed)|"
+                      r"latest (?:news|stories|headlines)|top stories|watch(?: more| now)?|editor'?s picks|in other news|"
+                      r"previous(?: story| article)?|next(?: story| article)?|sponsored|advertisement)\b\W*")
+_END = re.compile(r"[.!?…\"”’')\]]$")
+
+
+def strip_boilerplate(text: str) -> str:
+    """Drop navigation and teaser text before sentence extraction: "Read more: …" / "Related stories" lines and the
+    headline lists under them, and stand-alone headline lines (no closing punctuation), which otherwise glue onto
+    the next sentence and read as facts."""
+    out, listing = [], False
+    for ln in text.split("\n"):
+        s = ln.strip()
+        if not s:
+            out.append("")
+            continue
+        if NAV_HEAD.match(s):
+            listing = True
+            continue
+        headline = not _END.search(s) and len(s) < 200
+        if listing and headline:
+            continue  # an item of the headline list (a sentence with closing punctuation ends the list)
+        listing = False
+        if headline and len(s.split()) <= 25:
+            out.append("")  # a headline / teaser line: a block break, not a sentence
+            continue
+        out.append(s)
+    return "\n".join(out)
+
+
 def sentences(text: str) -> list[str]:
+    text = strip_boilerplate(text)
+    text = re.sub(r"\s*\n\s*\n\s*", " \u2029 ", text)  # paragraph breaks end a sentence
     text = re.sub(r"\s+", " ", text)
-    parts = re.split(r"(?<=[.!?])\s+(?=[^\W\d_a-z]|[\"“«(¿¡])|(?<=[。！？])", text)
+    parts = [p for chunk in text.split("\u2029")
+             for p in re.split(r"(?<=[.!?])\s+(?=[^\W\d_a-z]|[\"“«(¿¡])|(?<=[。！？])", chunk)]
     return [p.strip() for p in parts if 40 <= len(p.strip()) <= 450]
 
 

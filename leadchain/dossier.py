@@ -846,6 +846,16 @@ class Dossier:
                              f"{t(l.summary)}<br/>{link(l.source_url, registered_domain(l.source_url))}",
                              l.source_tier, self.status_cell(l.status)])
             out.append(self.table(rows, [14, 62, 8, 16], tier_col=2))
+        if dg.get("possible"):
+            out.append(self.h2("Possible or future events (not facts)"))
+            out.append(Paragraph("The source says the event could happen or was scheduled, or the page was published "
+                                 "before the guilty plea. Never counted as a record event.", self.S["small"]))
+            rows = [["Label", "What the source says", "Tier", "Status"]]
+            for l, kv in dg["possible"]:
+                rows.append([t(crimerecord.event_label(kv)),
+                             f"{t(l.summary)}<br/>{link(l.source_url, registered_domain(l.source_url))}",
+                             l.source_tier, self.status_cell(l.status)])
+            out.append(self.table(rows, [18, 58, 8, 16], tier_col=2))
         out.append(self.h2("Possible namesakes (not this person)"))
         others = [l for l in self.leads if l.status == "namesake?" and l.found_by != "record:event"]
         if dg["namesakes"] or others:
