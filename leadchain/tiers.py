@@ -16,7 +16,8 @@ T1_DOMAINS = {
     "ojp.gov", "coloradojudicial.gov", "courts.state.co.us", "weld.gov", "weldgov.com", "colorado.gov",
     "sec.gov", "loc.gov",
     # US state government portals whose domain is not .gov (official agencies: Florida DOC, courts, clerks)
-    "myflorida.com", "flcourts.org", "flclerks.com", "state.fl.us", "state.co.us", "state.id.us",
+    "myflorida.com", "flcourts.org", "flcourts.gov", "flclerks.com", "1dca.org", "2dca.org", "3dca.org", "4dca.org",
+    "5dca.org", "6dca.org", "state.fl.us", "state.co.us", "state.id.us",
     # UK central government (gov.uk itself has no subdomain dot before "gov")
     "gov.uk",
     # international bodies

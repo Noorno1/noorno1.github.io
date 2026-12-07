@@ -325,25 +325,71 @@ def _norm_case(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", fold(s))
 
 
-CASE_NO_RE = re.compile(r"(?i)\b((?:19|20)?\d{2})\s?-?\s?(CR|CF|CV|DR|JD|JV|F|M|CM|CRF)\s?-?\s?0*(\d{2,7})\b")
+# state trial courts: 18CR2003, 2018-CR-2003, 2009CF009771AMB (the clerk's suffix after the number is allowed)
+CASE_NO_RE = re.compile(r"(?i)\b((?:19|20)?\d{2})\s?-?\s?(CR|CF|CV|DR|JD|JV|F|M|CM|CRF)\s?-?\s?0*(\d{2,7})(?!\d)")
+# U1 (bench): other common US forms, generic (no state or case is named here)
+FED_CASE_RE = re.compile(r"(?i)\b\d:(\d{2})-(cv|cr|mj|mc)-0*(\d{2,6})\b")            # federal: 9:20-cv-80000
+COUNTY_CASE_RE = re.compile(r"(?i)\b(CR|CV|CF)(\d{2})-((?:19|20)?\d{2})-0*(\d{1,7})\b")  # county-coded: CR29-22-2805
+DCA_CASE_RE = re.compile(r"(?i)\b([1-6])D((?:19|20)?\d{2})-0*(\d{1,5})\b")              # district court of appeal: 4D11-3567
+SCOTUS_CASE_RE = re.compile(r"(?i)\b(\d{2})-(\d{1,5})\b")                                # U.S. Supreme Court: No. 19-7040
+SCOTUS_CTX_RE = re.compile(r"(?i)supreme court of the united states|u\.\s?s\. supreme court|\bsupreme court\b|"
+                           r"certiorari|\bcert\.?\b")
+SCOTUS_TAG = " (U.S. Supreme Court)"
+_CASE_FORMS = [  # (regex, key) in priority order: an earlier form's span wins over a later one
+    (FED_CASE_RE, lambda m: (m.group(1), "fed" + m.group(2).lower(), int(m.group(3)))),
+    (COUNTY_CASE_RE, lambda m: (m.group(3)[-2:], f"{m.group(1).lower()}{m.group(2)}", int(m.group(4)))),
+    (DCA_CASE_RE, lambda m: (m.group(2)[-2:], f"{m.group(1)}dca", int(m.group(3)))),
+    (CASE_NO_RE, lambda m: (m.group(1)[-2:], m.group(2).lower(), int(m.group(3)))),
+    (SCOTUS_CASE_RE, lambda m: (m.group(1), "us", int(m.group(2)))),
+]
+
+
+def case_numbers_in(text: str) -> list[tuple]:
+    """Every case number in text, as (match, key). A bare 'NN-NNNN' counts only as a U.S. Supreme Court docket
+    number, and only with 'Supreme Court' / 'certiorari' just before it (or the value's own tag)."""
+    text = text or ""
+    out, taken = [], []
+    for rx, keyf in _CASE_FORMS:
+        for m in rx.finditer(text):
+            if any(m.start() < e and s < m.end() for s, e in taken):
+                continue
+            if rx is SCOTUS_CASE_RE:
+                before = text[max(0, m.start() - 160):m.start()]
+                if not (SCOTUS_CTX_RE.search(before) or text[m.end():].startswith(SCOTUS_TAG)):
+                    continue
+                if not re.search(r"(?i)(?:no\.?|docket|number|case|#)\s*$", before) and not text[m.end():].startswith(SCOTUS_TAG):
+                    continue
+            taken.append((m.start(), m.end()))
+            out.append((m, keyf(m)))
+    out.sort(key=lambda x: x[0].start())
+    return out
 
 
 def case_key(s: str) -> tuple | None:
-    """Normalised case number: '2018CR2003', '18CR2003' and '18-CR-2003' all give ('18', 'cr', 2003)."""
-    m = CASE_NO_RE.search(s or "")
-    if not m:
-        return None
-    return m.group(1)[-2:], m.group(2).lower(), int(m.group(3))
+    """Normalised case number: '2018CR2003', '18CR2003' and '18-CR-2003' all give ('18', 'cr', 2003); the other
+    forms give ('22', 'cr29', 2805), ('11', '4dca', 3567), ('20', 'fedcv', 80000), ('19', 'us', 7040)."""
+    found = case_numbers_in(s or "")
+    return found[0][1] if found else None
+
+
+def case_court(key: tuple | None) -> str:
+    """Which kind of court a case key belongs to: 'state', 'county-coded', 'appeal', 'federal', 'scotus'."""
+    if not key:
+        return ""
+    kind = key[1]
+    return ("scotus" if kind == "us" else "federal" if kind.startswith("fed") else "appeal" if kind.endswith("dca")
+            else "county-coded" if re.fullmatch(r"(cr|cv|cf)\d{2}", kind) else "state")
 
 
 def case_number_in(ids, text: str) -> bool:
     if not ids["case_numbers"]:
         return False
     t = _norm_case(text)
-    if any(len(_norm_case(c)) >= 5 and _norm_case(c) in t for c in ids["case_numbers"]):
+    if any(len(_norm_case(c.replace(SCOTUS_TAG, ""))) >= 7 and _norm_case(c.replace(SCOTUS_TAG, "")) in t
+           and case_court(case_key(c)) != "scotus" for c in ids["case_numbers"]):
         return True
     want = {k for k in (case_key(c) for c in ids["case_numbers"]) if k}
-    return bool(want & {(m.group(1)[-2:], m.group(2).lower(), int(m.group(3))) for m in CASE_NO_RE.finditer(text)})
+    return bool(want & {k for _, k in case_numbers_in(text)})
 
 
 def _has(t: str, term: str) -> bool:
@@ -508,11 +554,55 @@ _NUMWORD = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "sev
 # a prison term for a named count: "48 years for unlawful termination of a pregnancy", "12 years for each of three
 # counts of tampering with a deceased human body", "36 years (12 years each) for tampering ..."
 TERM_RE = re.compile(r"(?i)\b(\d{1,3}|" + "|".join(_NUMWORD) + r")[- ]years?\b(?:\s+in prison)?(?:\s+each)?"
-                     r"\s+(?:for|on)\s+(?:each of\s+(?:the\s+)?(?:\w+\s+)?counts?\s+of\s+|(?:the\s+)?(?:\w+\s+)?counts?\s+of\s+)?"
+                     r"\s+(?:for|on)\s+(?:the\s+)?(?:each of\s+(?:the\s+)?(?:\w+\s+)?counts?\s+of\s+|(?:the\s+)?(?:\w+\s+)?counts?\s+of\s+)?"
                      r"((?:unlawful|first|second|third|tamper|murder|homicide|assault|kidnap|manslaughter|robbery|"
                      r"burglary|arson|rape|sexual|child|attempted)[a-z' -]{2,60}?)(?=\s*(?:[,.;:)(]|\band\b|$))")
 CRIME_WORD_RE = re.compile(r"(?i)pregnan|tamper|murder|homicide|assault|kidnap|manslaughter|robbery|burglary|arson|"
                            r"rape|sexual|abuse")
+
+
+# U2 (bench): who prosecuted, who investigated, and the charges with their counts. These are recorded facts, never
+# identity anchors (subject_identifiers does not read them).
+_PERSON = r"([A-Z][a-z]+(?:\s[A-Z]\.)?\s(?:Mc|Mac|O')?[A-Z][a-zA-Z'-]+)"
+_PROS_TITLE = (r"(?:District Attorney|State Attorney|State's Attorney|Prosecuting Attorney|County Attorney|"
+               r"Attorney General|U\.S\. Attorney|(?:[Ll]ead |[Cc]hief |[Dd]eputy |[Ss]enior |[Aa]ssistant )?"
+               r"(?:[Dd]istrict [Aa]ttorney|[Pp]rosecutors?)|DA)")
+PROSECUTOR_RE = re.compile(r"\b" + _PROS_TITLE + r",?\s+" + _PERSON + r"\b|\b" + _PERSON +
+                           r",\s+(?:the\s+|a\s+)?(?:(?:[A-Z][\w.]+|county|state|district|chief|lead|deputy|assistant|senior|special|"
+                           r"elected)\s+){0,4}(?:" + _PROS_TITLE + r"|prosecutor)\b(?!'s)")
+PROS_OFFICE_RE = re.compile(r"\b((?:[A-Z0-9][\w.'-]*\s){1,5}(?:District Attorney|State Attorney|State's Attorney|"
+                            r"Prosecuting Attorney|County Attorney|Attorney General|U\.S\. Attorney)['’]?s Office)\b")
+AGENCY_RE = re.compile(r"\b((?:[A-Z][\w.'-]+\s){1,4}(?:Police Department|Sheriff['’]?s Office|Sheriff['’]?s Department|"
+                       r"Bureau of Investigation|State Police|Highway Patrol|Department of Law Enforcement|Police)|"
+                       r"Federal Bureau of Investigation|FBI|U\.S\. Marshals Service)\b")
+INVESTIGATE_RE = re.compile(r"(?i)investigat|detective|\bagents?\b|arrest|search warrant|task force|interview|"
+                            r"interrogat|\bevidence\b|led the|polygraph")
+_LEAD_WORDS = {"The", "A", "An", "After", "When", "Then", "But", "And", "On", "In", "At", "By", "With", "Both", "From",
+               "Investigators", "Detectives", "Agents", "Officers", "While", "Later", "Local", "Former"}
+_NOT_PERSON = {"County", "Office", "Court", "District", "State", "Department", "Police", "Attorney", "General", "City"}
+_COUNT = r"(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+_CNUM = {**_NUMWORD, "eleven": 11, "twelve": 12}
+_CRIME = (r"((?:(?:first|second|third)[- ]degree\s+)?(?:attempted\s+|criminal\s+)?(?:solicitation\s+(?:of|to commit)\s+"
+          r"(?:(?:first|second|third)[- ]degree\s+)?)?[a-z][a-z' -]{3,60}?)")
+CHARGE_COUNT_RE = re.compile(r"(?i)\b" + _COUNT + r"\s+(?:additional\s+|separate\s+|felony\s+)?counts?\s+of\s+" + _CRIME +
+                             r"(?=\s*(?:[,.;:)(]|\band\b|\bin\b|\bfor\b|\bagainst\b|$))")
+CHARGE_PLAIN_RE = re.compile(r"(?i)\b(?:charged with|convicted of|found guilty of|pleaded guilty to|pled guilty to|"
+                             r"indicted (?:on charges of|for|on))\s+((?:(?:first|second|third)[- ]degree\s+)?"
+                             r"(?:attempted\s+)?(?:solicitation\s+(?:of|to commit)\s+(?:(?:first|second|third)[- ]degree\s+)?)?"
+                             r"(?:murder|manslaughter|homicide|kidnapping|robbery|burglary|arson|assault|rape|sexual assault|"
+                             r"child abuse|fraud|theft|stalking|unlawful termination of a pregnancy))\b")
+CHARGE_HEDGE_RE = re.compile(r"(?i)\b(?:could|may|might|would|will|faces?|facing|if|potential|possible|seek)\b[^.;]{0,40}$")
+
+
+def _crime_key(crime: str) -> str:
+    return re.sub(r"[^a-z]", "", fold(crime))[:40]
+
+
+def _strip_lead(name: str) -> str:
+    parts = name.split()
+    while parts and parts[0] in _LEAD_WORDS and len(parts) > 2:
+        parts = parts[1:]
+    return " ".join(parts)
 
 
 def fact_sig(key: str, value: str) -> str:
@@ -521,6 +611,9 @@ def fact_sig(key: str, value: str) -> str:
     if key == "case_numbers":
         k = case_key(value)
         return "-".join(map(str, k)) if k else fold(value)
+    if key == "charges":  # "5 counts of first-degree murder" / "solicitation of first-degree murder"
+        m = re.match(r"(\d+) counts? of (.+)", value)
+        return f"{m.group(1)}:{_crime_key(m.group(2))}" if m else f"?:{_crime_key(value)}"
     if key == "sentence_terms":
         m = re.match(r"(\d+) years", value)
         w = CRIME_WORD_RE.search(value)
@@ -558,12 +651,17 @@ def learn_case_facts(case, text: str, allow=None, names: list[str] | None = None
     def put(key, val):
         if not facts.get(key) and ok(key, val):
             facts[key] = new[key] = val
-    for m in CASE_NO_RE.finditer(text):
+    for m, key in case_numbers_in(text):
         ctx = text[max(0, m.start() - 60):m.start()].lower()
         after = text[m.end():m.end() + 40]
-        # "case 18CR2003", "No. 18CR2003", "18CR2003 The People v. ...", or the court's own form 18CR2003
-        if re.search(r"case|docket|no\.|number|#", ctx) or re.match(r"\s*[:,-]?\s*(?:The\s+)?People\s+(?:of\b|v\.?\s)", after) \
-                or re.fullmatch(r"\d{2,4}CR\d{2,7}", m.group(0).replace("-", "").replace(" ", "")):
+        form = case_court(key)
+        # "case 18CR2003", "No. 18CR2003", "18CR2003 The People v. ...", the court's own form 18CR2003, or a form
+        # that cannot be anything but a case number (county-coded, appeal, federal; Supreme Court needs its context)
+        if form == "scotus":
+            add("case_numbers", m.group(0) + SCOTUS_TAG)
+        elif form in ("county-coded", "appeal", "federal") or re.search(r"case|docket|no\.|number|#", ctx) \
+                or re.match(r"\s*[:,-]?\s*(?:The\s+)?(?:People|State)\s+(?:of\b|v\.?\s)", after) \
+                or re.fullmatch(r"\d{2,4}C[RF]\d{2,7}", m.group(0).replace("-", "").replace(" ", "")):
             add("case_numbers", m.group(0).replace(" ", ""))
     for m in re.finditer(r"\b(?:District |Circuit |Superior |Chief |County )?Judge\s+((?:[A-Z][a-z]+\s+)?(?:[A-Z]\.\s+)?[A-Z][a-z]{2,})\b", text):
         add("judges", m.group(1))
@@ -611,6 +709,41 @@ def learn_case_facts(case, text: str, allow=None, names: list[str] | None = None
         n = str(_NUMWORD.get(n, n))
         each = re.search(r"(?i)\beach\b", m.group(0))
         add("sentence_terms", f"{n} years{' each' if each else ''} for {' '.join(m.group(2).split()).lower()}")
+    # U2: prosecutor, prosecuting office, investigating agencies, charges with counts
+    subject_words = {w for n in (names or []) for w in n.split()}
+    for m in PROSECUTOR_RE.finditer(text):
+        who = m.group(1) or m.group(2)
+        last = who.split()[-1]
+        if last in _NOT_PERSON or who.split()[0] in _NOT_PERSON or set(who.split()) & subject_words:
+            continue
+        add("prosecutors", who)
+    for m in PROS_OFFICE_RE.finditer(text):
+        add("prosecutor_offices", _strip_lead(m.group(1)))
+    from extract import sentences as _sents
+    for sent in _sents(text):
+        if not INVESTIGATE_RE.search(sent):
+            continue
+        for m in AGENCY_RE.finditer(sent):
+            ag = _strip_lead(m.group(1))
+            if ag.split()[0] in _LEAD_WORDS and len(ag.split()) <= 2:
+                continue  # "The Police", "Local Police": no agency named
+            add("agencies", ag)
+    counted = set()
+    for m in CHARGE_COUNT_RE.finditer(text):
+        if CHARGE_HEDGE_RE.search(text[max(0, m.start() - 60):m.start()]):
+            continue
+        n = int(m.group(1)) if m.group(1).isdigit() else _CNUM[m.group(1).lower()]
+        crime = " ".join(m.group(2).lower().replace(" - ", "-").split())
+        crime = re.sub(r"\s+(?:each|total|in all)$", "", crime)
+        counted.add(_crime_key(crime))
+        add("charges", f"{n} count{'s' if n != 1 else ''} of {crime}")
+    for m in CHARGE_PLAIN_RE.finditer(text):
+        if CHARGE_HEDGE_RE.search(text[max(0, m.start() - 60):m.start()]):
+            continue
+        crime = " ".join(m.group(1).lower().split())
+        if _crime_key(crime) in counted or any(_crime_key(crime) in fact_sig("charges", x) for x in facts.get("charges", [])):
+            continue
+        add("charges", crime)
     if names:  # the subject's date of birth, in a sentence that names the subject ("Watts, born May 16, 1985")
         from extract import mentions, parse_date, sentences
         for sent in sentences(text):

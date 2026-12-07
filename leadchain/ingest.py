@@ -27,15 +27,30 @@ BROWSER_HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7
 BLOCKED_NOTE = "blocked/paywalled – retry"
 
 
-def fetch_with_archive(f: Fetcher, url: str, purpose: str = "") -> tuple[Response | None, str]:
+def fetch_with_archive(f: Fetcher, url: str, purpose: str = "", archived: str = "",
+                       live_ok: bool = True) -> tuple[Response | None, str]:
     """Return (response, how): how is 'live', 'wayback', 'blocked' (402/403/406/429: refused, the page exists),
     'gone' (404/410) or 'unreachable' (network error, robots.txt, server error).
 
     A refused or near-empty live page is retried once with a browser-like User-Agent (robots.txt is still
-    obeyed), then the Wayback Machine copy is tried."""
+    obeyed), then the Wayback Machine copy is tried. archived: a known Wayback copy (the `id_` raw file) tried
+    before any other copy. live_ok=False: the original is never fetched live (its robots.txt disallows us)."""
     live = None
     short = None  # an HTTP 200 page whose text came out short: never "blocked", never "dead"
+    if archived:
+        try:
+            r = f.get(archived, purpose=f"wayback copy of {url}")
+            if r.status < 400 and _enough(r):
+                r.meta["archived_from"] = url
+                r.meta["archived_at"] = (re.search(r"/web/(\d+)", archived) or [None, ""])[1]
+                return r, "wayback"
+            if r.status < 400:
+                short = r
+        except (FetchRefused, OSError):
+            pass
     try:
+        if not live_ok:
+            raise FetchRefused("live fetch not allowed (robots.txt): archived copy only")
         r = f.get(url, purpose=purpose)
         live = r.status
         if r.status < 400 and _enough(r):
@@ -98,7 +113,7 @@ def subject_names(case) -> list[str]:
 
 def ingest_url(case, f: Fetcher, llm, url: str, parent_id: str, found_by: str,
                max_claims: int = 8, lead_type: str = "document", title_hint: str = "",
-               into=None) -> dict:
+               into=None, archived: str = "", live_ok: bool = True) -> dict:
     """Fetch url and add claim leads under a document lead. If `into` (an existing
     lead for this URL) is given it becomes the document; otherwise a new document
     lead is created under parent_id. Returns stats dict."""
@@ -108,8 +123,9 @@ def ingest_url(case, f: Fetcher, llm, url: str, parent_id: str, found_by: str,
         stats["doc"] = existing
         stats["how"] = "already"
         return stats
-    r, how = fetch_with_archive(f, url, purpose=found_by)
+    r, how = fetch_with_archive(f, url, purpose=found_by, archived=archived, live_ok=live_ok)
     stats["how"] = how
+    stats["extract"] = (r.meta or {}).get("_extract", "") if r is not None else ""
     parent = case.leads[parent_id]
     if r is None:
         label = {"gone": "Gone (HTTP 404/410)", "blocked": "Blocked or paywalled (retry)"}.get(how, "Unreachable (retry)")

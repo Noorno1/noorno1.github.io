@@ -51,7 +51,7 @@ def ordinal(n: int) -> str:
 def full_case_number(c: str) -> str | None:
     """'18CR2003' / '18-CR-2003' / '2018CR2003' -> '2018CR2003' (the form the court's folders use)."""
     k = identity.case_key(c)
-    if not k:
+    if not k or identity.case_court(k) != "state":
         return None
     yy, kind, num = k
     year = int(yy)

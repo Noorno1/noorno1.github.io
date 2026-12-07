@@ -1,0 +1,8 @@
+state,mode,where,source,live
+ID,direct,https://coi.isc.idaho.gov/docs/{case}/Summary/Current-Case-Summary.pdf,Idaho Supreme Court cases of interest (case summary),yes
+ID,prefix,coi.isc.idaho.gov/docs/{case}/,Idaho Supreme Court cases of interest,yes
+ID,filter,adacounty.id.gov/,Ada County (Idaho) court and county pages,yes
+ID,filter,latahcountyid.gov/,Latah County (Idaho) court and county pages,yes
+FL,filter,{n}dca.flcourts.gov/,Florida District Court of Appeal opinions (archived copy; flcourts.gov disallows robots),no
+FL,filter,www.{n}dca.org/,Florida District Court of Appeal opinions (archived copy),no
+FL,filter,supremecourt.flcourts.gov/,Florida Supreme Court (archived copy; flcourts.gov disallows robots),no

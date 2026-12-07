@@ -170,7 +170,7 @@ def evaluate(c, key: dict, pdf_text: str | None = None) -> dict:
         facts[kf["label"]] = found
     want = {identity.case_key(x) for x in key["case_numbers"]}
     facts["Case number " + key["case_numbers"][0]] = [
-        l for l in ver if want & {identity.case_key(m.group(0)) for m in identity.CASE_NO_RE.finditer(_text(l))}]
+        l for l in ver if want & {k for _, k in identity.case_numbers_in(_text(l))}]
     cu = key["custody"]
     facts[f"Custody: {cu['facility']}, {cu['town']}, {cu['state']}"] = [
         l for l in ver if cu["facility"].lower() in _text(l).lower()]

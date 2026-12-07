@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import urllib.parse
 from collections import OrderedDict
 from datetime import date, datetime
 
@@ -43,6 +44,20 @@ from tiers import is_aggregator, registered_domain, tier_of
 # Wanted notice, "pleaded for his family's return" is not a court plea, "life without parole" alone is not a
 # sentence being handed down. Most specific first.
 EVENTS = OrderedDict([
+    # U2 (bench): court and appeal events, most specific first (a reversal names a conviction, a mistrial a trial)
+    ("cert_denied", r"\b(?:certiorari (?:was |is )?denied|denied (?:a |her |his |the )?(?:petition for )?(?:a )?(?:writ of )?certiorari|"
+                    r"(?:supreme court )?declined to (?:hear|review|take up) (?:the|her|his|its|their) (?:case|appeal)|cert\.? denied)\b"),
+    ("habeas", r"\b(?:habeas(?: corpus)? (?:petition|motion|relief|case)|petition for (?:a )?writ of habeas corpus|"
+               r"(?:filed|denied|granted|dismissed) (?:a |her |his |the )?(?:federal )?habeas)\b"),
+    ("reversal", r"\b(?:reversed (?:the |her |his |their )?(?:conviction|verdict|sentence)|(?:conviction|verdict|sentence)s? (?:was |were )?"
+                 r"(?:overturned|reversed|vacated|thrown out|set aside)|overturned (?:the |her |his )?(?:conviction|verdict)|"
+                 r"vacated (?:the |her |his )?(?:conviction|sentence)|(?:granted|ordered) (?:a |her |him )?new trial)\b"),
+    ("mistrial", r"\b(?:declared a mistrial|mistrial (?:was )?declared|ended in a mistrial|hung jury|jury (?:was |became )?(?:deadlocked|hung)|"
+                 r"deadlocked jury|mistrial)\b"),
+    ("venue_change", r"\b(?:change of venue (?:was )?(?:granted|ordered)|granted (?:a |the )?change of venue|venue (?:was )?(?:changed|moved|transferred)|"
+                     r"(?:trial|case) (?:was |will be )?(?:moved|relocated|transferred) (?:from \w+(?: \w+)? )?to\s+[A-Z]\w+(?: [A-Z]\w+)? County)\b"),
+    ("filing", r"\b(?:charges were filed|filed (?:formal |criminal )?charges|(?:criminal )?complaint (?:was )?filed|information (?:was )?filed|"
+               r"prosecutors filed|indictment (?:was )?(?:filed|returned|unsealed))\b"),
     ("sentence", r"(?<!be )\bsentenced\b|\bwas given (?:a )?(?:life|\d+)|\b(?:is|was|are|were|been|now) serving\b[^.;]{0,40}?\b(?:life|years?|sentences?|terms?)\b|"
                  r"\b(?:received|handed|imposed|given)\b[^.;]{0,40}?\b(?:life (?:sentences?|terms?|in prison|without)|\d+ years?\b|years? in prison|death sentence)|"
                  r"\b(?:total|combined|aggregate) sentence of\b|\bsentences? of (?:life|\d+ years?)\b|"
@@ -58,7 +73,8 @@ EVENTS = OrderedDict([
                r"\bwanted\s+for\s+(?:questioning|murder|manslaughter|robbery|assault|fraud|kidnapping|the (?:murder|killing|death|shooting))\b|"
                r"\bmost wanted\b|\bwanted (?:poster|notice|list|fugitive)\b|\bred notice\b|\bfugitive\b|\bon the run\b|"
                r"\b(?:is|was|remains?|still)\s+at large\b|\b(?:arrest )?warrant (?:was )?issued\b"),
-    ("trial", r"\b(?:stood trial|went on trial|on trial|trial (?:began|started|opened|ended)|jury selection|testified)\b"),
+    ("trial", r"\b(?:stood trial|went on trial|on trial|trial (?:began|started|opened|ended)|jury selection|testified|"
+              r"retried|retrial (?:began|started|opened|ended)|(?:second|third) trial (?:began|started|opened|ended))\b"),
     ("appeal", r"\b(?:appealed|filed an appeal|appeals court|appellate court)\b"),
     ("release", r"\b(?:released from (?:prison|jail|custody)|paroled|granted parole|released on bail|posted bond|freed from)\b"),
 ])
@@ -81,7 +97,9 @@ NEGATION = re.compile(r"(?i)\b(?:not|never|no longer|without being|denied (?:bei
 POSSIBLE_LABEL = {"sentence": "Possible sentence (not a fact)", "conviction": "Possible conviction (not a fact)",
                   "plea": "Possible plea (not a fact)", "charge": "Possible charge (not a fact)",
                   "arrest": "Possible arrest (not a fact)"}
-EVENT_LABEL = {"sentence": "Sentenced", "conviction": "Convicted", "acquittal": "Acquitted / dropped", "plea": "Plea",
+EVENT_LABEL = {"cert_denied": "Certiorari denied (U.S. Supreme Court)", "habeas": "Habeas corpus petition",
+               "reversal": "Conviction reversed / new trial ordered", "mistrial": "Mistrial / hung jury",
+               "venue_change": "Venue changed", "filing": "Charges filed", "sentence": "Sentenced", "conviction": "Convicted", "acquittal": "Acquitted / dropped", "plea": "Plea",
                "charge": "Charged", "arrest": "Arrested", "wanted": "Wanted", "trial": "Trial", "appeal": "Appeal",
                "release": "Released"}
 OFFENCE_RE = re.compile(r"(?i)\b(?:charged with|convicted of|pleaded guilty to|pled guilty to|guilty of|accused of|"
@@ -324,7 +342,9 @@ def search_record_pages(case, f: Fetcher, name: str) -> list[dict]:
                f'"{name}" sentenced', f'"People v. {full}" OR "State v. {full}" OR "{name}" "case number"',
                f'"{name}" "Department of Corrections" OR "Correctional Institution" OR transferred prison',
                f'"{name}" sheriff OR police OR "district attorney" OR prosecutor',
-               f'"{name}" mugshot OR booking']
+               f'"{name}" mugshot OR booking',
+               # U1: court opinions (labelled copies: Justia, FindLaw, CourtListener)
+               f'"{full}" site:law.justia.com OR site:caselaw.findlaw.com OR site:courtlistener.com']
     hits, seen = [], set()
     for q in queries:
         for h in ddg_search(f, q, region=region, limit=20):
@@ -379,24 +399,43 @@ def _judge_page(case, f, ids, url: str, tier: str, st: dict, context: str = "") 
     return ids
 
 
-def docket_documents(case, f, llm, parent_id: str, limit: int = 8) -> dict:
-    """A4 (retest 4): read the court's own public documents for the case number (Colorado Judicial Branch case
-    folder, listed from the Internet Archive index). Each document is a T1 source; its text (PDF text layer) gives
-    record events and case facts. The court's file path carries the case number and court."""
-    import courtdocs
-    docs, notes = courtdocs.list_colorado_documents(case, f)
-    out = {"listed": len(docs), "read": 0, "notes": notes, "documents": [d["url"] for d in docs[:limit]]}
+def docket_documents(case, f, llm, parent_id: str, limit: int = 12) -> dict:
+    """A4 (retest 4) + U1 (bench): read the court's own public documents for the case (primarydocs: Colorado
+    cases-of-interest folders, per-state court hosts, the U.S. Supreme Court docket, CourtListener opinions and free
+    RECAP files, DocumentCloud). Each is judged by the two-anchor rule like any page; an official court document is
+    a T1 source, a mirror is labelled ("copy of court opinion", "public-record copy"). A court's file path carries the
+    case number and court; a scanned PDF without a text layer is marked needs-OCR and nothing is read from it."""
+    import primarydocs
+    docs, notes = primarydocs.list_documents(case, f)
+    # a second pass (new case numbers learned) reads only the documents it did not list before
+    done = set(((case.meta.get("steps") or {}).get("court_docket") or {}).get("documents", {}).get("listed_urls", []))
+    todo = [d for d in docs if d["url"] not in done][:limit]
+    out = {"listed": len(docs), "read": 0, "needs_ocr": 0, "notes": notes, "documents": [d["url"] for d in todo]}
     ids = subject_identifiers(case)
-    for d in docs[:limit]:
+    for d in todo:
+        where = f"{d['court']}, case {d['case_number']}" if d["case_number"] else d["source"]
         st = ingest_url(case, f, llm, d["url"], parent_id, "record:docket", max_claims=10,
-                        title_hint=f"{d['court']}, case {d['case_number']}: {d['title']}")
-        if st["doc"] is not None and st["how"] not in ("unreachable", "blocked", "gone"):
+                        title_hint=f"{where}: {d['title']}", archived=d.get("archived", "") if not d.get("live", True) else "",
+                        live_ok=d.get("live", True))
+        doc = st["doc"]
+        if doc is not None and st["how"] not in ("unreachable", "blocked", "gone"):
             out["read"] += 1
-            st["doc"].notes += f"; court document ({d['kind']}); case={d['case_number']}"
-        ids = _judge_page(case, f, ids, d["url"], tier_of(d["url"]), st,
-                          context=f"Court file path: case {d['case_number']}, {d['court']}.")
+            doc.notes += f"; court document ({d['kind']}); source: {d['source']}"
+            if d["case_number"]:
+                doc.notes += f"; case={d['case_number']}"
+            if d.get("label"):
+                doc.notes += f"; {d['label']}"
+            if st.get("extract") == "pdf without a text layer":
+                out["needs_ocr"] += 1
+                doc.notes += "; needs-OCR (scanned PDF, no text layer: nothing read from it, not guessed)"
+                continue
+        ctx = f"Court file path: case {d['case_number']}, {d['court']}." if d["case_number"] else ""
+        ids = _judge_page(case, f, ids, d["url"], tier_of(d["url"]), st, context=ctx)
+    prev = ((case.meta.get("steps") or {}).get("court_docket") or {}).get("documents") or {}
     case.meta.setdefault("steps", {}).setdefault("court_docket", {})["documents"] = {
-        k: out[k] for k in ("listed", "read", "notes")}
+        "listed": max(out["listed"], prev.get("listed", 0)), "read": prev.get("read", 0) + out["read"],
+        "needs_ocr": prev.get("needs_ocr", 0) + out["needs_ocr"], "notes": notes,
+        "listed_urls": sorted(done | {d["url"] for d in docs})}
     return out
 
 
@@ -618,7 +657,8 @@ def refresh_identity(case, f, rounds: int = 3) -> int:
 
 FACT_LABEL = {"case_numbers": "Case number", "judges": "Judge", "courts": "Court", "facilities": "Custody facility",
               "custody_state": "Custody state", "sentence": "Sentence", "sentence_terms": "Prison term",
-              "dob": "Date of birth"}
+              "dob": "Date of birth", "prosecutors": "Prosecutor", "prosecutor_offices": "Prosecuting office",
+              "agencies": "Investigating agency", "charges": "Charge"}
 
 
 def learn_facts(case, doc, text: str, raw_path, allow=None) -> dict:
@@ -753,7 +793,9 @@ def _page_events(case, f: Fetcher, ids, url: str, doc, tier: str, text: str, raw
                                                               "fetched_at": now_iso()}, quote=s)
         ev.tier = tier_of(url)
         events += 1
-    r, _ = fetch_with_archive(f, url, purpose="record photos") if events or tier == "T1" else (None, "")
+    # a document file (court PDF, text copy) carries no page photos: it is not fetched a second time
+    is_file = re.search(r"(?i)\.(pdf|txt|docx?)(?:$|[?#])", urllib.parse.urlsplit(url).path or "")
+    r, _ = fetch_with_archive(f, url, purpose="record photos") if (events or tier == "T1") and not is_file else (None, "")
     if r is not None:
         convicted = any(re.search(EVENTS["conviction"], x, re.I) or re.search(EVENTS["sentence"], x, re.I) for x in [main])
         collect_photos(case, f, r, url, ids["names"], doc.lead_id, status == "matched", convicted)
@@ -936,6 +978,43 @@ def timeline_summary(case, llm, dg: dict) -> tuple[str, str]:
     return f"Summary (plain code from the resolved timeline; the local LLM text was rejected: {why})", plain_summary(case, dg)
 
 
+FACT_PAIR_RE = re.compile(r"fact=([a-z_]+); value=([^;|]+)")
+FACT_ORDER = ["case_numbers", "courts", "judges", "prosecutors", "prosecutor_offices", "agencies", "charges", "sentence",
+              "sentence_terms", "facilities", "custody_state", "dob"]
+
+
+def case_fact_rows(case) -> list[dict]:
+    """U2/U5: the case facts as the sources state them (never the command-line input): one row per fact value,
+    {key, label, value, verified, leads}. A fact is verified only when its lead is (two independent sources)."""
+    rows = {}
+    for l in sorted(case.leads.values(), key=lambda x: x.lead_id):
+        if l.found_by not in ("record:fact", "record:event") or l.status in ("not-subject", "dead", "namesake?"):
+            continue
+        for key, val in FACT_PAIR_RE.findall(l.notes or ""):
+            val = val.strip()
+            k = (key, identity.fact_sig(key, val))
+            r = rows.setdefault(k, {"key": key, "label": FACT_LABEL.get(key, key), "value": val, "verified": False,
+                                    "leads": []})
+            r["leads"].append(l)
+            r["verified"] = r["verified"] or l.status == "verified"
+    order = {k: i for i, k in enumerate(FACT_ORDER)}
+    return sorted(rows.values(), key=lambda r: (order.get(r["key"], 99), not r["verified"], r["value"]))
+
+
+def _fact_lines(case) -> list[str]:
+    rows = case_fact_rows(case)
+    L = ["## Case facts", "",
+         "Stated by identity-matched sources (never taken from the command line). **verified** = two or more "
+         "independent sources state it.", ""]
+    if not rows:
+        return L + ["_No case facts stated by matched sources yet._", ""]
+    L += ["| Fact | Value | Status | Sources |", "|---|---|---|---|"]
+    for r in rows:
+        srcs = "; ".join(f"[{l.source_tier} {registered_domain(l.source_url)}]({l.source_url})" for l in r["leads"][:3])
+        L.append(f"| {r['label']} | {r['value']} | {'verified' if r['verified'] else 'one source, not verified'} | {srcs} |")
+    return L + [""]
+
+
 def write_sheet(case, llm=None):
     name = case.subject["name"]
     dg = record_digest(case)
@@ -959,6 +1038,7 @@ def write_sheet(case, llm=None):
     if review:
         L += [f"_Redaction review: {len(review)} sentence(s) use the subject's surname where it may mean a protected "
               f"person; the surname was kept. See case.json → redact_review._", ""]
+    L += _fact_lines(case)
     L += ["## Record events", ""]
     if merged:
         L += ["| When | Event | What | Where | Sources |", "|---|---|---|---|---|"]
