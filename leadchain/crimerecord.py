@@ -407,24 +407,32 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
         raw_path = next((case.dir / e.raw_file for e in case.evidence_for(doc.lead_id) if e.raw_file), None)
         text = raw_path.read_text(encoding="utf-8", errors="replace").split("\n---\n", 1)[-1] if raw_path and raw_path.exists() else ""
         status, why = identity_match(ids, text, url=url)
+        if status == "mismatch" and why[-1] == "full name not found":
+            status = "unconfirmed"  # the page answered (HTTP 200): never dead; re-assessed once case facts are known
         if not identity.parse_note(doc.notes):
             doc.notes += "; " + identity.note(status, why)
-        if status == "mismatch":
-            if why[-1] == "full name not found":
-                doc.status = "dead"
-                doc.notes += " | subject not named in full"
-            else:  # kept and labelled, with the reason
-                doc.status = "not-subject"
-                doc.notes += f" | {NAMESAKE_LABEL}: {why[-1]}"
+        if status == "unconfirmed":
+            doc.notes += " | subject not named in full on the page (kept open)"
+            continue
+        if status == "mismatch":  # kept and labelled, with the reason
+            doc.status = "not-subject"
+            doc.notes += f" | {NAMESAKE_LABEL}: {why[-1]}"
             continue
         _page_events(case, f, ids, url, doc, tier, text, raw_path, status)
         if status == "matched" and learn_facts(case, doc, text, raw_path):
             ids = subject_identifiers(case)
     # federal register AFTER the case facts are known: custody, facility and sentence can contradict a namesake
+    # pages saved before the case facts were known are checked again with them (Wikipedia seeds court, judge,
+    # case number, facility, custody state and sentence); a page that becomes a match gives its events and facts
+    stats["reassessed"] = refresh_identity(case, f)
     stats["bop"] = len(bop_inmate(case, f, rec.lead_id))
-    stats["custody"] = len(discover.custody_links(case, rec.lead_id))
-    stats["docket"] = len(discover.court_docket(case, rec.lead_id))
-    stats["reassessed"] = case.reassess_identity()
+    links = discover.custody_links(case, rec.lead_id)
+    steps = case.meta.get("steps") or {}
+    stats["custody"] = {"states_searched": steps.get("doc_lookup", []), "links_added": len(links)}
+    links = discover.court_docket(case, rec.lead_id)
+    steps = case.meta.get("steps") or {}
+    stats["docket"] = {**(steps.get("court_docket") or {}), "links_added": len(links)}
+    stats["reassessed"] += refresh_identity(case, f)
     from ingest import corroborate_all
     stats["corroborated"] = corroborate_all(case)
     case.recompute_statuses()  # references must be verified before they can corroborate the article citing them
@@ -435,6 +443,45 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
     stats["sheet"] = str(sheet)
     stats["suggested_role"] = suggest_role(case)
     return stats
+
+
+def verification_alarm(case) -> str:
+    """'' unless the run verified nothing although identity-matched material exists: then a loud warning (the
+    0-verified live regression must never pass quietly)."""
+    if any(l.status == "verified" for l in case.leads.values()):
+        return ""
+    matched = [l for l in case.leads.values() if l.type in ("claim", "document", "mention")
+               and l.status not in ("dead", "not-subject") and identity.parse_note(l.notes) == "matched"]
+    if not matched:
+        return ""
+    return (f"WARNING: 0 leads verified, but {len(matched)} identity-matched lead(s) exist (e.g. "
+            f"{', '.join(l.lead_id for l in matched[:5])}). Something stopped verification: check that pages gave "
+            f"text (raw/*.txt, 'extractor returned no text' notes) and run tools/check_watts.py --replay.")
+
+
+def refresh_identity(case, f, rounds: int = 3) -> int:
+    """Re-assess every saved page against the case facts learned so far. A page that becomes identity-matched gives
+    its record events (if not taken yet) and teaches its own case facts, which can match further pages: repeated
+    until nothing changes. Returns the number of pages whose identity changed."""
+    total = 0
+    for _ in range(rounds):
+        n = case.reassess_identity()
+        total += n
+        newly = list(getattr(case, "last_reassessed_matched", []))
+        for lid in newly:
+            doc = case.leads[lid]
+            raw_path = next((case.dir / e.raw_file for e in case.evidence_for(lid) if e.raw_file), None)
+            text = raw_path.read_text(encoding="utf-8", errors="replace").split("\n---\n", 1)[-1] \
+                if raw_path and raw_path.exists() else ""
+            if not text:
+                continue
+            if not any(ch.found_by == "record:event" for ch in case.children(lid)):
+                _page_events(case, f, subject_identifiers(case), doc.source_url, doc, tier_of(doc.source_url), text,
+                             raw_path, "matched")
+            learn_facts(case, doc, text, raw_path)
+        if not n:
+            break
+    return total
 
 
 FACT_LABEL = {"case_numbers": "Case number", "judges": "Judge", "courts": "Court", "facilities": "Custody facility",
@@ -614,6 +661,11 @@ def record_digest(case) -> dict:
         status = "Arrest reported; no charge outcome found in the sources searched. Presumed innocent."
     elif "wanted" in kinds:
         status = "Wanted (public notice). Not a conviction."
+    elif pending:
+        kinds_p = sorted({kv.get("event") for _, kv in pending})
+        status = (f"Matched but unverified: {len(pending)} record event(s) ({', '.join(EVENT_LABEL.get(k, k) for k in kinds_p)}) "
+                  "come from identity-matched sources but are not verified yet (one source each, or the source was not "
+                  "fetched). See 'Matched but unverified' below; this is not a finding of no record.")
     else:
         status = "No matched record found in the sources searched. This does not prove there is no record."
     if tl["timeline"]:
@@ -693,6 +745,7 @@ def write_sheet(case, llm=None):
          f"Generated {now_iso()} by LeadChain. Aliases: {', '.join(case.subject.get('aliases', [])) or 'none'}. "
          f"Identifiers used to rule out namesakes: {', '.join(have_ids) or 'none (add --dob or --age-range and --location)'}.", "",
          f"**Status:** {status}", "",
+         *([f"**{verification_alarm(case)}**", ""] if verification_alarm(case) else []),
          "A source is counted only if it names this person in full and at least two strong anchors agree "
          "(exact date of birth, exact age at the source's date, the case's city / county / court, case number or judge, "
          "custody facility, known sentence). Record facts come from court, government and established news "
@@ -745,7 +798,7 @@ def write_sheet(case, llm=None):
                  f"{'; ' + why.group(1).strip() if why else ''}) <{l.source_url}>")
     if not dg["possible"]:
         L.append("_None._")
-    L += ["", "## Matched to the subject but not yet verified", ""]
+    L += ["", "## Matched but unverified (matched to the subject, not yet verified)", ""]
     for l, kv in dg["pending"][:30]:
         L.append(f"- {EVENT_LABEL.get(kv.get('event'), kv.get('event'))}: “{l.summary[:200]}” "
                  f"({l.source_tier}, {l.status}) <{l.source_url}>")

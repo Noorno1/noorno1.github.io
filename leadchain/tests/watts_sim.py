@@ -29,14 +29,32 @@ HEAVY = "https://heavy.com/news/2018/08/chris-watts/"
 PEOPLE = "https://people.com/crime/chris-watts-murders/"
 WELD = "https://www.weldgov.com/files/sharedassets/public/da/2018cr2003-watts-plea.pdf"
 DP_CUSTODY = "https://www.denverpost.com/2018/12/05/chris-watts-moved-wisconsin-prison/"
+# retest 3: pages whose real markup made the old extractor return nothing (reconstructed in tests/fixtures/pages)
+NZH = "https://www.nzherald.co.nz/world/chris-watts-the-inside-story/ABC123/"
+DENVER7 = "https://www.thedenverchannel.com/news/local-news/chris-watts-sentenced-to-life-in-prison"
+NEWS24 = "https://www.news24.com/news24/world/news/watch-chris-watts-emotional-plea-20180816"
+PAGES = Path(__file__).resolve().parent / "fixtures" / "pages"
+
+
+MENU = "<ul>" + "".join(f'<li><a href="/section/{i}">Section {i}</a></li>' for i in range(12)) + "</ul>"
 
 
 def page(title, body, extra=""):
-    return (f"<html><head><title>{title}</title></head><body><article><p>{body}</p>{PAD}</article>{extra}"
+    """A news page in the markup that defeated the old extractor: a site wrapper whose class contains 'nav', a
+    paywall/subscribe wrapper, a share bar left unclosed, then the article (as on CBS / NZ Herald)."""
+    return (f"<html><head><title>{title}</title><script>window.__S = {{\"html\": \"<div class='x'>\"}};</script></head>"
+            f"<body class='nav-collapsed'><div id='site-wrap' class='site-nav-wrap'><nav>{MENU}</nav>"
+            f"<div class='article-paywall subscribe-gate'><div class='social-share'><div class='share-tools'>"
+            f"<button>Share</button><article><p>{body}</p>{PAD}</article>{extra}</div></div>"
+            f"<footer>{MENU}</footer></body></html>").encode()
+
+
+def wiki_page(title, body, extra=""):
+    return (f"<html><head><title>{title}</title></head><body><div id='content'><p>{body}</p>{PAD}{extra}</div>"
             f"</body></html>").encode()
 
 
-WIKI = page("Watts family murders - Wikipedia",
+WIKI = wiki_page("Watts family murders - Wikipedia",
             "Christopher Lee Watts (born May 16, 1985) murdered his pregnant wife, Shanann, and their daughters, "
             "Bella, 4, and Celeste, 3, at their home in Frederick, Colorado, in August 2018. "
             "Watts and Shanann met in 2010 via Facebook and married on November 3, 2012. "
@@ -50,7 +68,8 @@ WIKI = page("Watts family murders - Wikipedia",
             "Shanann's father, Frank Rzucek, and her brother Frankie Rzucek spoke at the sentencing. "
             "Neighbor Nathan Trinastich gave police footage from his security camera."
             "</p><p>" + " ".join(f'<a href="{u}">ref</a>' for u in (WELD, CNN, NYT, AP, GREELEY, COLORADOAN, CBS, KDVR,
-                                                                  NATPOST, HEAVY, PEOPLE, DP_CUSTODY)) +
+                                                                  NATPOST, HEAVY, PEOPLE, DP_CUSTODY, NZH,
+                                                                  DENVER7, NEWS24)) +
             '<a href="https://www.wikidata.org/wiki/Special:EntityPage/Q56">Wikidata item</a>')
 WELD_DOC = page("People v. Christopher Lee Watts, 2018CR2003 — plea agreement",
                 "District Court, Weld County, Colorado. Case Number 2018CR2003. The People of the State of Colorado "
@@ -124,6 +143,9 @@ ROUTES = [
     ("nationalpost.com", 404, 404, b""), ("heavy.com", 410, 410, b""),
     ("people.com/crime", 429, 429, b"<html>too many requests</html>"),
     ("denverpost.com/2018/12/05", 200, 200, DP_CUSTODY_P),
+    ("nzherald.co.nz/world", 200, 200, (PAGES / "nzherald.html").read_bytes()),
+    ("thedenverchannel.com/news", 200, 200, (PAGES / "thedenverchannel.html").read_bytes()),
+    ("news24.com/news24", 200, 200, (PAGES / "news24.html").read_bytes()),
 ]
 
 
@@ -137,7 +159,7 @@ def fake_get(url, headers=None, timeout=None):
     return 404, "text/html", b"", url
 
 
-def run(base: Path, slug: str = "christopher-watts-record", llm=None):
+def run(base: Path, slug: str = "christopher-watts-record", llm=None, trafilatura: bool = False):
     """The `./lc lookup --name "Christopher Watts" --alias "Chris Watts" --alias "Christopher Lee Watts"
     --dob 1985-05-16 --location "Frederick, Colorado"` run, against the simulated network. Returns (case, stats)."""
     from unittest import mock
@@ -158,6 +180,7 @@ def run(base: Path, slug: str = "christopher-watts-record", llm=None):
         f._raw_get = fake_get
         f.robots_allows = lambda u: True
         f.sleep = lambda s: None
+        f.use_trafilatura = trafilatura  # off by default: the built-in extractor alone must carry the run
         stats = crimerecord.run(c, f, llm or LLM(enabled=False), budget=40)
         c.save()
         report.write(c)

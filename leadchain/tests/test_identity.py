@@ -100,8 +100,11 @@ class TestAssess(unittest.TestCase):
         self.assertEqual(st, "matched")
 
     def test_surname_only_is_not_a_name_match(self):
-        self.assertEqual(identity.assess(self.ids, "Mr Watts was arrested in Frederick.")[0], "mismatch")
-        self.assertEqual(identity.page_verdict(self.ids, "Mr Watts was arrested in Frederick.")[0], "unconfirmed")
+        # retest 3: a short name with one strong anchor (Frederick) is a possible match, never a full match
+        self.assertEqual(identity.assess(self.ids, "Mr Watts was arrested in Frederick.")[0], "namesake?")
+        # with no anchor it is still not a name match
+        self.assertEqual(identity.assess(self.ids, "Mr Watts was arrested.")[0], "mismatch")
+        self.assertEqual(identity.page_verdict(self.ids, "Mr Watts was arrested.")[0], "unconfirmed")
 
     def test_dob_formats(self):
         for s in ("born 16 May 1985", "DOB: 05/16/1985", "born 1985-05-16", "born on May 16th, 1985"):

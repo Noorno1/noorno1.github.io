@@ -422,6 +422,8 @@ class Fetcher:
         self._lock = threading.Lock()
         self.count = 0
         self.errors = 0
+        # trafilatura (optional) adds a main-article text; it is not required: html_to_text must work on its own
+        self.use_trafilatura = True
         self.sleep = time.sleep
         self.unavailable: dict[str, dict] = {}   # host -> {status, purpose, at}
         self._cool: dict[str, float] = {}        # host -> monotonic time until which it is skipped
@@ -599,6 +601,8 @@ class Fetcher:
             resp.text, resp.title, resp.links, resp.meta = html_to_text(decoded, final)
             resp.images = resp.meta.pop("_images", [])
             try:  # main article text (trafilatura, Apache-2.0) gives cleaner claims than the whole page
+                if not self.use_trafilatura:
+                    raise ImportError("trafilatura switched off")
                 import trafilatura
                 main = trafilatura.extract(decoded, include_comments=False, include_tables=False) or ""
             except Exception:

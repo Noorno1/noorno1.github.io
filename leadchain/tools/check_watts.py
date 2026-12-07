@@ -13,6 +13,8 @@ FAIL on any of:
     custody at Dodge Correctional Institution, Wisconsin) or a missing court-docket / state DOC step;
   * fewer than 95% of the verified leads correct, or any protected name left in an output (redaction scan).
 --structure-only runs only the structural checks (sections present, counts agree, identity gate).
+--replay CASE_DIR re-runs the current code over the pages a live case saved (raw/ and raw/html/, no network) and
+checks the result: the offline simulation can pass while the live run fails, a replay of the live pages cannot.
 """
 from __future__ import annotations
 
@@ -210,6 +212,95 @@ def main(slug: str = "christopher-watts-record", key_path: str | Path | None = D
     return 0 if ok else 1
 
 
+def _replay_network(case_dir: Path):
+    """A network that answers only with what a live run captured: the stored redacted HTML copy (raw/html/) or the
+    stored text of each URL, the HTTP status logged for refused or missing pages, and a connection error for
+    anything the live run never fetched."""
+    import gzip
+    pages: dict[str, tuple[str, bytes]] = {}
+    for p in sorted((case_dir / "raw").glob("*.txt")):
+        head, _, body = p.read_text(encoding="utf-8", errors="replace").partition("\n---\n")
+        h = dict(line.split(": ", 1) for line in head.splitlines() if ": " in line)
+        if "URL" not in h:
+            continue
+        html = case_dir / "raw" / "html" / f"{h.get('SHA256_ORIGINAL', '')[:12]}.html.gz"
+        ctype = h.get("CONTENT_TYPE", "")
+        if html.exists():
+            pages[h["URL"]] = ("text/html", gzip.decompress(html.read_bytes()))
+        else:
+            body = body.split("\n\n=== MAIN ARTICLE TEXT ===\n", 1)
+            text = body[1] if len(body) > 1 and len(body[1]) > len(body[0]) else body[0]
+            pages[h["URL"]] = (ctype if "json" in ctype or "xml" in ctype else "text/plain", text.encode("utf-8"))
+    status: dict[str, int] = {}
+    log = case_dir / "raw" / "requests.log"
+    if log.exists():
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            f = line.split("\t")
+            if len(f) >= 6 and f[1] == "GET" and f[2].isdigit():
+                status[f[5]] = int(f[2])
+
+    def get(url, headers=None, timeout=None):
+        for u in (url, url.rstrip("/"), url + "/"):
+            if u in pages:
+                ctype, body = pages[u]
+                return 200, ctype, body, url
+        st = status.get(url)
+        if st and st >= 400:
+            return st, "text/html", b"", url
+        raise ConnectionError("not captured in the live run")
+    return get, pages
+
+
+def replay(case_dir: str | Path, key_path: str | Path | None = DEFAULT_KEY, work: Path | None = None) -> int:
+    """Run the CURRENT code over the pages a LIVE case folder saved (no network), then check the answer key. The
+    offline simulation can pass while the live run fails; a replay of the live run's own pages cannot."""
+    import config
+    from unittest import mock
+    case_dir = Path(case_dir)
+    if not case_dir.is_absolute() and not case_dir.exists():
+        case_dir = config.CASES_DIR / case_dir
+    live = json.loads((case_dir / "case.json").read_text())
+    subj = live.get("subject", {})
+    get, pages = _replay_network(case_dir)
+    n_html = sum(1 for c, _ in pages.values() if c == "text/html")
+    print(f"replaying {case_dir}: {len(pages)} stored responses ({n_html} with an HTML copy)")
+    if pages and not n_html:
+        print("  WARNING: no raw/html/ copies (captured before this version): pages replay as their stored text, "
+              "so extractor fixes cannot help them. Run the live lookup again to capture HTML copies.")
+    work = work or Path(tempfile.mkdtemp(prefix="replay-"))
+    import crimerecord
+    from llm import LLM
+    from net import Fetcher
+    with mock.patch.object(config, "CASES_DIR", work):
+        facts = {k: subj[k] for k in ("court", "judge", "facility", "custody", "custody_state", "sentence") if subj.get(k)}
+        c = Case.create(subj["name"], "crime", case_name=f"{subj['name']}: record lookup (replay)",
+                        aliases=subj.get("aliases", []), dob=subj.get("dob", ""), age_range=subj.get("age_range", ""),
+                        location=subj.get("location", ""), slug=case_dir.name, case_numbers=subj.get("case_numbers", []),
+                        **facts)
+        f = Fetcher(c)
+        f._raw_get = get
+        f.robots_allows = lambda u: True
+        f.sleep = lambda s: None
+        f.use_trafilatura = False
+        crimerecord.run(c, f, LLM(enabled=False), budget=120)
+        c.save()
+        import report
+        report.write(c)
+        live_ver = sum(1 for l in _live_leads(case_dir) if l.get("status") == "verified")
+        print(f"live case: {live_ver} verified; replay with the current code: "
+              f"{sum(1 for l in c.leads.values() if l.status == 'verified')} verified")
+        return main(c.slug, key_path=key_path)
+
+
+def _live_leads(case_dir: Path) -> list[dict]:
+    import csv
+    p = case_dir / "leads.csv"
+    if not p.exists():
+        return []
+    with p.open(encoding="utf-8", newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     kp = DEFAULT_KEY
@@ -218,4 +309,7 @@ if __name__ == "__main__":
         args = [a for a in args if a != kp]
     if "--structure-only" in sys.argv:
         kp = None
+    if "--replay" in sys.argv:
+        # .venv/bin/python tools/check_watts.py --replay cases/christopher-watts-record
+        sys.exit(replay(args[0] if args else "christopher-watts-record", key_path=kp))
     sys.exit(main(*(args[:1] or ["christopher-watts-record"]), key_path=kp))

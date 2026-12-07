@@ -158,7 +158,57 @@ def name_spans(text: str, names: list[str]) -> tuple[list[tuple[int, int]], set[
             spans.append(m.span())
         for m in re.finditer(r"\b" + re.escape(last) + r",\s+" + re.escape(first) + r"\b", t):
             spans.append(m.span())
+        # written as one word: "#ChrisWatts", "Chris_Watts" (tags, handles, URLs pasted into text)
+        for m in re.finditer(r"(?<![a-z])" + re.escape(first) + r"[-_.]?" + re.escape(last) + r"(?![a-z])", t):
+            spans.append(m.span())
     return sorted(set(spans)), seen, wanted
+
+
+def surname_spans(text: str, names: list[str]) -> list[tuple[int, int]]:
+    """Occurrences of the surname alone ('Watts pleaded guilty'), for pages that never give the name in full."""
+    t = fold(text)
+    out = []
+    for last in {p[2] for p in (_name_parts(n) for n in names) if p}:
+        out += [m.span() for m in re.finditer(r"\b" + re.escape(last) + r"\b", t)]
+    return sorted(set(out))
+
+
+def _positive_anchors(ids, text: str, record: dict | None = None) -> list[str]:
+    """Strong anchors stated anywhere on the page (no name-adjacent age or placement checks)."""
+    t = fold(text)
+    out = []
+    if dob_evidence(ids, text)[0] == "date of birth":
+        out.append("date of birth")
+    if jurisdiction_in(ids, text):
+        out.append("location")
+    if case_number_in(ids, text):
+        out.append("case number")
+    if judge_in(ids, text):
+        out.append("judge")
+    if facility_in(ids, text) or (facility_in(ids, record.get("facility", "")) if record else None):
+        out.append("facility")
+    if sentence_in(ids, text):
+        out.append("known sentence")
+    if ids.get("employer") and _has(t, ids["employer"]):
+        out.append("employer")
+    return out
+
+
+def short_name_verdict(ids, text: str) -> tuple[str, list[str]] | None:
+    """A page that names the subject only by surname (or a short name) still counts when it also states at least one
+    strong anchor: 'namesake?' with one anchor, 'matched' with two. A different date of birth still rejects it."""
+    if not surname_spans(text, ids["names"]):
+        return None
+    agree, contra = dob_evidence(ids, text)
+    anchors = _positive_anchors(ids, text)
+    if not anchors:
+        return None
+    reasons = ["short name only (surname)"]
+    if contra:
+        return "mismatch", reasons + [contra]
+    if len(anchors) >= 2:
+        return "matched", reasons + anchors
+    return "namesake?", reasons + anchors + [f"only one anchor ({anchors[0]}); two are needed"]
 
 
 # ---------------------------------------------------------------- dates of birth and ages
@@ -377,6 +427,18 @@ def learn_case_facts(case, text: str) -> dict:
         st = state_of(m.group(3) or "") if m.group(3) else None
         if st and not facts.get("custody_state"):
             facts["custody_state"] = new["custody_state"] = st
+    if not facts.get("custody_state") and facts.get("facilities"):
+        # "Dodge Correctional Institution ... Waupun, Wisconsin" further on, or in the next sentence
+        for fac in facts["facilities"]:
+            for m in re.finditer(re.escape(fac), text):
+                win = text[m.end():m.end() + 160]
+                sm = re.search(r"\b(?:in|,)\s+(?:[A-Z][a-z]+(?:\s[A-Z][a-z]+)?,\s+)?([A-Z][a-z]+(?:\s[A-Z][a-z]+)?)\b", win)
+                st = state_of(sm.group(1)) if sm else None
+                if st:
+                    facts["custody_state"] = new["custody_state"] = st
+                    break
+            if facts.get("custody_state"):
+                break
     if not facts.get("custody_state"):
         m = re.search(r"(?i)\b(?:moved|transferred|sent|relocated)\s+to\s+(?:a\s+)?(?:prison|correctional facility|"
                       r"state prison)\s+in\s+([A-Z][a-z]+(?:\s[A-Z][a-z]+)?)", text)
@@ -425,7 +487,8 @@ def assess(ids, text: str, when: date | None = None, url: str = "", record: dict
     released (a release date, '' or 'LIFE'), facility."""
     spans, mids_seen, mids_wanted = name_spans(text, ids["names"])
     if not spans:
-        return "mismatch", ["full name not found"]
+        short = short_name_verdict(ids, text) if not record else None
+        return short or ("mismatch", ["full name not found"])
     reasons, anchors, weak = ["full name"], [], []
     if mids_wanted and mids_seen and not (mids_seen & mids_wanted):
         return "mismatch", reasons + [f"different middle initial ({', '.join(sorted(mids_seen)).upper()})"]

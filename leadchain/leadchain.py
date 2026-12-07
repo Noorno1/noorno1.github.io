@@ -313,6 +313,12 @@ def cmd_lookup(a):
     print((c.dir / "record.md").read_text())
     print(f"\nFiles: {c.dir / 'record.md'} · {c.dir / 'report.md'} · {c.dir / 'graph.html'}"
           + (f" · {pdf}" if pdf else ""))
+    from crimerecord import verification_alarm
+    alarm = verification_alarm(c)
+    if alarm:  # never pass quietly: 0 verified although matched material exists
+        bar = "!" * 78
+        print(f"\n{bar}\n{alarm}\n{bar}", file=sys.stderr)
+        sys.exit(4)
 
 
 def cmd_seed_pack(a):

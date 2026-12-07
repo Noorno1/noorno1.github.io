@@ -406,27 +406,40 @@ class Case:
         import identity
         ids = identity.subject_identifiers(self)
         changed = 0
+        self.last_reassessed_matched = []
+        tag_re = r"identity[= ](?:namesake\?|unconfirmed|mismatch)(?:\s*\((?:[^()]|\([^()]*\))*\))?(?:; rejected=[^;|]*)?"
         for lead in list(self.leads.values()):
             old = identity.parse_note(lead.notes)
-            if lead.type not in ("document", "mention") or old not in ("namesake?", "unconfirmed") \
-                    or not is_auto(lead.found_by) or lead.status in ("dead", "not-subject"):
+            # possible matches, unconfirmed pages, and fetched pages where the name was not found in full (an alias
+            # or short name with an anchor can match now); never a rejected namesake (a hard contradiction)
+            retry = old in ("namesake?", "unconfirmed") or (
+                old == "mismatch" and "full name not found" in identity.reason_of(lead.notes))
+            if lead.type not in ("document", "mention") or not retry \
+                    or not is_auto(lead.found_by) or lead.status in ("not-subject", "verified"):
                 continue
             text = self._raw_text(lead)
             if not text:
                 continue
             st, why = identity.page_verdict(ids, text, url=lead.source_url)
-            if st == old:
+            if st == old or (st == "mismatch" and old == "mismatch"):
                 continue
             tag = identity.note(st, why)
-            lead.notes = re.sub(r"identity[= ](?:namesake\?|unconfirmed)(?:\s*\([^)]*\))?", tag, lead.notes, count=1)
+            lead.notes = re.sub(tag_re, tag, lead.notes, count=1)
+            lead.notes = lead.notes.replace(" | subject not named in full", "")
             for ch in self.children(lead.lead_id):
                 if ch.type == "claim" and identity.parse_note(ch.notes) == old:
-                    ch.notes = re.sub(r"identity[= ](?:namesake\?|unconfirmed)(?:\s*\([^)]*\))?",
-                                      f"identity={st}", ch.notes, count=1)
-            if lead.status == "namesake?":
+                    ch.notes = re.sub(tag_re, f"identity={st}", ch.notes, count=1)
+            if st == "mismatch":  # a contradiction found with the new facts: rejected, kept, labelled
+                lead.status = "not-subject"
+            elif lead.status in ("namesake?", "dead") and not self._gone(lead):
                 lead.status = "open"
+            if st == "matched":
+                self.last_reassessed_matched.append(lead.lead_id)
             changed += 1
         return changed
+
+    def _gone(self, lead) -> bool:
+        return "404/410" in (lead.notes or "")
 
     def _page_identity_by_raw(self) -> dict:
         """raw file -> identity verdicts of the page lead(s) that fetched it."""
@@ -506,8 +519,9 @@ class Case:
                 or __import__("identity").parse_note(lead.notes) else None
             if ident == "mismatch":
                 why = __import__("identity").reason_of(lead.notes)
-                if "full name not found" in why:
-                    lead.status = "dead"
+                if "full name not found" in why:  # a fetched page that does not name the subject: open, not dead
+                    if lead.status in ("namesake?", "not-subject"):
+                        lead.status = "open"
                 else:  # a different person with the same name: kept, labelled, never counted
                     lead.status = "not-subject"
                     lead.confidence = min(float(lead.confidence), 0.1)
