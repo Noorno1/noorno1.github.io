@@ -1,0 +1,11 @@
+state,county,agency,domain,kind,licence,newsroom
+,,Federal Bureau of Investigation,fbi.gov,fbi,us-gov-work,https://www.fbi.gov/news
+,,US Department of Justice,justice.gov,doj,us-gov-work,https://www.justice.gov/news
+CO,,Colorado Bureau of Investigation,cbi.colorado.gov,state-bureau,unknown,https://cbi.colorado.gov/news
+CO,,Colorado Department of Corrections,cdoc.colorado.gov,corrections,unknown,https://cdoc.colorado.gov/
+CO,weld,Weld County (District Attorney and Sheriff),weld.gov,da,unknown,https://www.weld.gov/
+CO,weld,Weld County (former site),weldgov.com,da,unknown,https://www.weldgov.com/
+CO,weld,Weld County Sheriff's Office,weldsheriff.com,sheriff,unknown,https://www.weldsheriff.com/
+CO,weld,Town of Frederick (Frederick Police Department),frederickco.gov,police,unknown,https://www.frederickco.gov/
+CO,,Colorado Judicial Branch,coloradojudicial.gov,court,unknown,https://www.coloradojudicial.gov/
+WI,,Wisconsin Department of Corrections,doc.wi.gov,corrections,unknown,https://doc.wi.gov/

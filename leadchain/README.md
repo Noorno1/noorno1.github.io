@@ -65,7 +65,11 @@ The first run installs LeadChain into `~/HermesOps/crime-research/leadchain` (ba
    - `LEADCHAIN_LLM_URL`, `LEADCHAIN_LLM_MODEL`, `LEADCHAIN_LLM_MAX_TOKENS`, `LEADCHAIN_LLM_WAIT_SCRIPT`;
    - `LEADCHAIN_CASES`, `LEADCHAIN_OBSIDIAN`, `LEADCHAIN_OBSIDIAN_HUB`, `LEADCHAIN_HERMES_QUEUE`;
    - `LEADCHAIN_MAX_HANDLES`, `LEADCHAIN_HANDLE_SECONDS`;
-   - `COURTLISTENER_TOKEN`, `OPENCORPORATES_TOKEN` and `COMPANIES_HOUSE_KEY` (free, optional API keys).
+   - `COURTLISTENER_TOKEN`, `YOUTUBE_API_KEY`, `OPENCORPORATES_TOKEN` and `COMPANIES_HOUSE_KEY` (free, optional API keys).
+
+   Put the keys in `leadchain/.env` (git-ignored), one `NAME=value` per line, and run `chmod 600 .env`.
+   LeadChain reads each key by name and warns if the file can be read by others. It never prints, logs or
+   stores a key: keys go in request headers only, and every output is scrubbed of token-like strings.
 3. Run the tests. They need no network access:
    ```sh
    .venv/bin/python -m unittest discover -s tests -v
@@ -95,6 +99,12 @@ Run every command through `./lc`, which uses the venv.
 | `./lc report CASE [--no-obsidian] [--no-pdf] [--vault DIR]` | Writes report.md, dossier.pdf, graph.html, prospect.md (sales only) and the Obsidian note |
 | `./lc dossier CASE [--out ~/Downloads/file.pdf]` | Writes the case file PDF only, and optionally copies it somewhere |
 | `./lc graph CASE` | Writes graph.html only |
+| `./lc evidence discover CASE [--sources all\|courtlistener,statecourt,agency,mugshot,youtube,archive,muckrock] [--budget 40]` | Catalogs primary evidence from lawful public sources and writes EVIDENCE.md, evidence_items.csv and manifest.json. Nothing is downloaded |
+| `./lc evidence list CASE [--kind bodycam] [--status agency-released\|matched\|fetched]` | Lists the catalogued items |
+| `./lc evidence fetch CASE E0003 [E0004 ...]` | Downloads items that are public records with a licence that allows a copy, into `evidence/raw/` with a SHA-256 and a sidecar JSON |
+| `./lc evidence pack CASE` | Writes `evidence-pack/`: the downloaded files, manifest.json, evidence_items.csv and EVIDENCE.md |
+| `./lc evidence request-draft CASE "Agency" --items E0001 [--fee-cap 25]` | Writes a records-request draft to `drafts/`, headed "DRAFT: not sent". You review it and send it yourself |
+| `./lc lookup ... --evidence` / `./lc expand CASE --evidence` | Runs `evidence discover` after the lookup or expand |
 | `./lc platforms` | Lists every platform and country covered |
 | `./lc list` | Lists cases |
 
@@ -102,8 +112,8 @@ Exit codes:
 
 - `0`: ok
 - `2`: usage error
-- `3`: refused by a guardrail
-- `4`: the LLM was unavailable; the job is marked `failed`
+- `3`: refused by a guardrail, or a protected name survived in an output (the redaction scan prints the exact string)
+- `4`: the LLM was unavailable (the job is marked `failed`), or `./lc lookup` verified nothing
 - `5`: the run failed, for example because no source was reachable; the job is marked `failed`
 
 ## Examples
@@ -259,6 +269,43 @@ cd ~/HermesOps/crime-research/leadchain-repo && gh repo create leadchain --priva
 
 `cases/`, `config.toml` and `.env` are git-ignored. Nothing is deleted from the website repository.
 
+## Primary evidence (`lc evidence`)
+
+`lc evidence` lists court filings, affidavits, agency releases, body-cam and dash-cam footage, 911 audio,
+interviews, booking records, autopsy reports and press releases about a charged or convicted subject. It
+only lists what lawful public sources publish:
+
+| Source | What it gives | Needs |
+|---|---|---|
+| `statecourt` | Colorado Judicial Branch case documents for the subject's case number. Other states get a "check by hand" link | a case number (from `lookup`) |
+| `agency` | DA, sheriff, police, CBI, FBI, DOJ and corrections release pages, plus each attached file (`evidence/agency_sources.csv`) | nothing |
+| `mugshot` | Official booking pages only, and the DOC offender locators as links, with the agency and legal basis | nothing |
+| `courtlistener` | Federal dockets and free RECAP documents. Never PACER | `COURTLISTENER_TOKEN` (skipped without it) |
+| `youtube` | Uploads by channels on `evidence/official_channels.csv`. Catalog only, at most 5 searches | `YOUTUBE_API_KEY` |
+| `archive` | Internet Archive items. Only public-domain or CC files can be downloaded | nothing |
+| `muckrock` | Completed public-records requests and their released files | nothing |
+
+Rules, enforced in `evidence/guard.py` and tested:
+
+- **Subjects only.** Victims, minors, relatives, witnesses and private people are refused and never
+  searched. A victim statement appears only when an agency or court released it, with protected names
+  redacted.
+- **No face search.** PimEyes, FaceCheck, TinEye and image-similarity search are blocked, and so are
+  mugshot aggregators and "remove for a fee" sites.
+- **No logins, paywalls, captchas, PACER purchases or dark web.**
+- **Licence honesty.**
+  - Every item has a `public_record_status`, a `licence` and `use_notes`.
+  - A file is downloaded only when it is a public record, court filing or agency release, its licence
+    allows a copy, its identity is matched, and it names no protected person.
+  - Copyrighted news and TV video is a link only.
+  - Monetization needs a separate licence check.
+- **Records requests are drafts.** LeadChain has no code that sends mail or posts forms. Every draft asks
+  the agency to quote any fee before work starts.
+- **Two anchors.** The identity rule applies to every item; namesakes are listed in their own section.
+
+Add your own official YouTube channels in `evidence/official_channels.local.csv`, using the same columns
+as `official_channels.csv`.
+
 ## Watts acceptance test (live, on the Mac)
 
 ```sh
@@ -271,6 +318,18 @@ cd ~/HermesOps/crime-research/leadchain
 .venv/bin/python tools/save_fixtures.py --case christopher-watts-record   # real pages -> tests/fixtures/live/
 .venv/bin/python tools/watts_offline_rerun.py                    # offline simulation -> WATTS-RERUN.md
 open cases/christopher-watts-record/dossier.pdf
+```
+
+Evidence catalog (after the lookup):
+
+```sh
+chmod 600 .env                                                   # YOUTUBE_API_KEY=... (COURTLISTENER_TOKEN optional)
+./lc evidence discover christopher-watts-record --budget 40     # runs without a CourtListener token (skipped)
+.venv/bin/python tools/check_watts_evidence.py christopher-watts-record            # PASS/FAIL, counts, expected-not-found
+.venv/bin/python tools/check_watts_evidence.py christopher-watts-record --replay   # same code over the recorded answers
+.venv/bin/python tools/save_fixtures.py --case christopher-watts-record --evidence # real answers -> tests/fixtures/evidence/http/
+.venv/bin/python tools/check_watts_evidence.py --offline        # uses the saved real answers when present
+open cases/christopher-watts-record/EVIDENCE.md
 ```
 
 `./lc lookup` exits with code 4, and prints a WARNING, when nothing was verified although identity-matched leads exist. Every fetched page also keeps a redacted, compressed HTML copy in `raw/html/` for `--replay` and the fixtures.

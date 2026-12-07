@@ -1,5 +1,114 @@
 # LeadChain changelog
 
+## 2026-12-07 (retest 4 and `lc evidence`)
+
+Qwen is still the only LLM. There are no new models, paid APIs or LLMs, and `llm.py` is unchanged. The
+things that already worked were left alone: the two-anchor rule, BOP rejection and labelling, event
+labelling, the extractor, the loud 0-verified warning, and check_watts failing on a planted wrong person.
+
+### Part A: retest-4 fixes
+- **A1: the subject's surname was redacted as [victim].**
+  - Every token of the subject's name and aliases is now allowlisted. They are purged from the hashed
+    redact list on every load and never hashed again.
+  - Only specific person names are protected: given names, "Shanann Watts", "Mrs. Watts", "Shan'ann" and
+    "the victim(s), Watts". The bare surname is never replaced. An ambiguous use is kept and its sentence
+    is marked for review.
+  - The scan ignores the placeholders and prints the exact failing string on the console only.
+  - The redactor keeps the original spacing and line breaks. A name run that crossed a line used to be
+    joined into one line, and the word after a name on the next line could be swallowed.
+  - "The victims were X" is now detected.
+  - A case damaged by an older redactor is copied to `cases/<slug>.bak-<stamp>/` and rebuilt by
+    `./lc lookup`. Fixtures broken by the old redactor are replaced by `save_fixtures`, with a backup.
+- **A2: Canadian namesakes (L0067-L0069).**
+  - A source naming the subject in full with fewer than two anchors is `namesake?`.
+  - Another country or state near the name, or a conflicting age, makes it `not-subject`, with the reason.
+  - Fixtures were added for these cases.
+  - A sentence end followed by the name again ("…Christopher Watts. Christopher Watts…") is no longer read
+    as a middle name.
+- **A3: verification needs certainty=fact.** `check_watts` fails on a verified lead marked `possible`.
+- **A4: court documents.**
+  - The docket step lists the Colorado Judicial Branch case folder (cases of interest, from the Internet
+    Archive index) and the coloradojudicial.gov file area, and reads the PDFs with pypdf or pdftotext.
+  - It also adds a name+year docket search link per case number.
+- **A5: replay.**
+  - Replay restores the protected-name list and the rejection decisions, and keeps the live lead IDs.
+  - It prints "replay parity (live vs replay)", and a test covers it.
+- **A6: fixtures, CDX and exit codes.**
+  - `save_fixtures` prints every file it writes, refuses to overwrite without `--force` (the old file is
+    backed up), and stores every page's HTML, including moved (denver7.com) and archived pages.
+  - Wayback CDX is capped per run, with a separate docket pool; two timeouts stop it.
+  - Blocked sources are listed at the top of the record sheet.
+  - `./lc lookup` exits with 4 when nothing is verified, and with 3 only for a real redaction leak. A
+    guardrail refusal still exits with 3, as documented, because existing scripts rely on it.
+
+### Part B: `lc evidence`, a catalog of primary evidence from lawful public sources
+- The commands are `discover`, `list`, `fetch`, `pack` and `request-draft`.
+- `--evidence` was added to `lookup` and `expand`. Nothing downloads unless you run `fetch`.
+- Each source is an adapter in `evidence/`. Each one has its own request budget, minimum interval and
+  cache, and goes through the shared Fetcher (robots.txt, per-host limits, `raw/requests.log`). A failure
+  is reported as "source unavailable, rerun later", never as "nothing found".
+  - **CourtListener/RECAP:** needs `COURTLISTENER_TOKEN`; with no token it is skipped and the run says
+    so. The token goes in the Authorization header only. Only free RECAP copies are used; PACER is never
+    used.
+  - **Colorado Judicial Branch** (via `courtdocs.py`): other states get link-only entries.
+  - **Agency reading rooms and press pages:** from `evidence/agency_sources.csv`. Each attached file is
+    one item.
+  - **Official booking pages and DOC locators** (as links), with the agency and the statute basis
+    recorded.
+  - **YouTube Data API v3:** needs `YOUTUBE_API_KEY` in the X-Goog-Api-Key header; at most 5 searches,
+    cached.
+    - Only channels on `official_channels.csv` count; third-party news channels are catalogued as
+      copyrighted, link only.
+    - Keyword rules decide the kind. Qwen may suggest only press, hearing or statement, and only when no
+      rule matches.
+  - **Internet Archive:** downloads only public-domain or CC items, through the official download link.
+  - **MuckRock:** completed requests only; no account actions.
+- **Data:**
+  - `evidence_items.csv` holds all the fields in the spec, plus `manifest.json`.
+  - The two-anchor identity rule applies. A court document listed under the subject's case number at
+    that court counts as matched. Namesakes are listed in their own section and never downloaded.
+  - Downloads go to `evidence/raw/` with a SHA-256 and a sidecar JSON. A file is never overwritten; a new
+    version gets a `-vN` suffix.
+- **Outputs:**
+  - `EVIDENCE.md`, grouped by kind, with the sections "Not this person", "Not found, check by hand" and
+    "Records you could request".
+  - The `evidence-pack/` folder.
+  - A "Primary evidence" section in the dossier.
+  - Drafts in `drafts/`, headed "DRAFT: not sent".
+  - All of these go through the A1 redaction and the final scan, which now also covers drafts, the pack
+    and the sidecars.
+- **Hard rules in code** (`evidence/guard.py`):
+  - Case subjects and public figures only. Victims, minors, relatives, witnesses and private people are
+    refused.
+  - Face search, PimEyes, FaceCheck, TinEye and image-search paths are blocked, as are mugshot
+    aggregators, remove-for-fee sites and VINELink.
+  - No .onion, and no PACER.
+  - A file is downloaded only when its status is public-record, court-filed or agency-released, its
+    licence allows a copy, its identity is matched and it names no protected person. YouTube videos are
+    never downloaded.
+  - Secrets come from `.env` by name. They are scrubbed from the cache, the recorded answers, the
+    sidecars and every report.
+  - There is no mail or HTTP POST code path; a test scans the package for one.
+- **Replay:**
+  - Each discover run records its text answers, redacted and without headers, in `evidence/http/`.
+  - `tools/check_watts_evidence.py --replay` re-runs from them and checks parity.
+  - `save_fixtures --evidence` turns them into `tests/fixtures/evidence/http/`.
+- `tools/check_watts_evidence.py` (live, `--offline`, `--replay`) fails on any of: a protected name,
+  another Christopher Watts counted as the subject, a download without public-record status and an
+  allowed licence, a secret in any output, or a draft not headed "DRAFT: not sent". It prints counts per
+  kind and source, and an "expected, not found" list.
+- New tests:
+  - `tests/test_evidence_adapters.py`
+  - `tests/test_evidence_guardrails.py`
+  - `tests/test_evidence_identity_watts.py`
+  - the simulated network `tests/evidence_sim.py` (its fixtures are shaped like each API's responses;
+    they are not real responses).
+- **Not done here:** this container cannot reach the court, agency, YouTube, Internet Archive, MuckRock or
+  CourtListener servers, so nothing has run live yet.
+  - The YouTube channel IDs in `official_channels.csv` are blank; channels are matched by title.
+  - The agency domains in `agency_sources.csv` are a starting list to check on the Mac.
+
+
 ## 2026-12-07 (retest 3): the live run verified nothing; three fixes
 
 Live retest 3 verified 0 leads (48 before). Item 1 below caused it. The fixes from the previous round

@@ -13,6 +13,11 @@ personal contact details and protected names removed), so nothing private is com
 Then run: .venv/bin/python -m unittest tests.test_retest3_extractor  (every saved page must give > 3000 chars
 containing the subject's surname).
 
+lc evidence: save the answers the last `./lc evidence discover` received (cases/<slug>/evidence/http/: text answers
+only, already redacted, no request headers, so no token or key) as tests/fixtures/evidence/http/. Then
+`tools/check_watts_evidence.py --offline` and the tests run on the real answers instead of the simulated ones:
+  .venv/bin/python tools/save_fixtures.py --case christopher-watts-record --evidence
+
 An existing fixture is never overwritten unless --force is given (the old file is then kept as *.bak-YYYYMMDD-HHMM).
 --out DIR writes somewhere else than tests/fixtures/live/. Every file written is printed.
 """
@@ -131,6 +136,36 @@ def from_urls(slug: str, urls: list[str], force: bool = False) -> list[Path]:
     return saved
 
 
+def evidence_answers(case_dir: Path, out: Path, force: bool = False) -> list[Path]:
+    """Copy cases/<slug>/evidence/http/ (index.json + *.body) to out. Refuses to overwrite without --force."""
+    src = case_dir / "evidence" / "http"
+    if not (src / "index.json").exists():
+        print(f"  no recorded evidence answers in {src}: run ./lc evidence discover {case_dir.name} first")
+        return []
+    sys.path.insert(0, str(ROOT))
+    from evidence.guard import SECRET_RE
+    saved = []
+    for p in sorted(src.iterdir()):
+        if p.suffix not in (".json", ".body") or ".bak-" in p.name:
+            continue
+        if SECRET_RE.search(p.read_text(encoding="utf-8", errors="replace")):
+            print(f"  {p.name}: contains a token-like string: not saved")
+            continue
+        dest = out / p.name
+        if dest.exists() and not force:
+            print(f"  {dest} exists: not overwritten (use --force to replace it; the old file is kept as a backup)")
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            bak = dest.with_name(dest.name + ".bak-" + __import__("time").strftime("%Y%m%d-%H%M"))
+            shutil.copy2(dest, bak)
+            print(f"  backed up {dest} -> {bak}")
+        shutil.copy2(p, dest)
+        print(f"  wrote {dest}")
+        saved.append(dest)
+    return saved
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--case", required=True, help="case slug (cases/<slug>)")
@@ -139,6 +174,8 @@ def main(argv=None) -> int:
     ap.add_argument("--url", nargs="*", default=[])
     ap.add_argument("--force", action="store_true", help="replace existing fixtures (old files are backed up)")
     ap.add_argument("--out", default="", help="write fixtures to this folder instead of tests/fixtures/live/")
+    ap.add_argument("--evidence", action="store_true",
+                    help="save the last lc evidence run's recorded answers to tests/fixtures/evidence/http/")
     a = ap.parse_args(argv)
     import json
     global OUT
@@ -149,6 +186,12 @@ def main(argv=None) -> int:
     if not (case_dir / "case.json").exists():
         print(f"no case at {case_dir}: run the ./lc lookup command first")
         return 2
+    if a.evidence:
+        out = Path(a.out).expanduser().resolve() if a.out else ROOT / "tests" / "fixtures" / "evidence" / "http"
+        print(f"writing evidence fixtures to {out}")
+        saved = evidence_answers(case_dir, out, a.force)
+        print(f"{len(saved)} file(s) written")
+        return 0 if saved else 1
     global SURNAME
     SURNAME = json.loads((case_dir / "case.json").read_text())["subject"]["name"].split()[-1]
     print(f"writing fixtures to {OUT}")

@@ -1,0 +1,14 @@
+channel_id,title,type,notes
+,FBI,agency,US government (FBI); agency upload
+,U.S. Department of Justice,agency,US government; agency upload
+,Colorado Bureau of Investigation,agency,state agency upload
+,Weld County Government,agency,county upload
+,Weld County Sheriff's Office,agency,county sheriff upload
+,Colorado Judicial Branch,court,state court upload
+,Denver Police Department,agency,city police upload
+,Wisconsin Department of Corrections,agency,state agency upload
+,Court TV,third-party-media,copyrighted: catalog only
+,Law&Crime Network,third-party-media,copyrighted: catalog only
+,CBS Colorado,third-party-media,copyrighted news: catalog only
+,Denver7 - The Denver Channel,third-party-media,copyrighted news: catalog only
+,9NEWS,third-party-media,copyrighted news: catalog only

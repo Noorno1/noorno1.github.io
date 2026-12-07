@@ -41,9 +41,12 @@ BLOCKED_DOMAINS = {
     "publicrecords.directory", "courtrecords.org", "recordsfinder.com", "backgroundcheck.run",
     # sex-offender registries: not used by this tool
     "nsopw.gov", "familywatchdog.us", "offendex.com", "homefacts.com",
-    # face recognition search
+    # face recognition search and image-similarity people search
     "pimeyes.com", "facecheck.id", "clearview.ai", "findclone.ru",
     "search4faces.com", "betaface.com", "lenso.ai", "faceonlive.com",
+    "socialcatfish.com", "tineye.com", "lens.google.com", "faceagle.com", "proface.ai", "eyematch.ai",
+    # PACER: every document costs money; never requested (CourtListener's free RECAP copies are used instead)
+    "pacer.uscourts.gov", "pacer.gov", "pcl.uscourts.gov",
 }
 
 # Paths that log in, recover accounts or reset passwords (holehe-style probes).

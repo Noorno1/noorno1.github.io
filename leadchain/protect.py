@@ -159,7 +159,7 @@ def detect(text: str, subject_names: list[str], review: list | None = None) -> l
                          r"\s*,?\s+(?:named\s+)?(" + NAME + r")", t):
         add(m.group(1), "minor", m.start())
     # "victim Shanann Watts" / "the victims, Shanann ..."
-    for m in re.finditer(r"\b(?i:victims?)\s*,?\s+(" + NAME + r"(?:\s+" + NAME + r")?)", t):
+    for m in re.finditer(r"\b(?i:victims?)\s*(?:,|:|\s(?i:were|was|are|is|included|named as))?\s+(" + NAME + r"(?:\s+" + NAME + r")?)", t):
         for n in _names_in(m.group(1)):
             add(n, "victim", m.start())
     # "his daughters, Bella and Celeste" / "her father, Frank Rzucek" / "Shanann's brother Frankie". A son or
@@ -260,17 +260,21 @@ def redact(text: str, hashes: dict, plain: list[dict] | None = None) -> tuple[st
 
     def sub_run(m):
         nonlocal n
-        words = m.group(0).split()
-        out, i = [], 0
+        parts = re.split(r"(\s+)", m.group(0))
+        words, seps = parts[0::2], parts[1::2] + [""]  # seps[i] follows words[i]: kept as written (newlines too)
+        out, i = [], 0  # out: [text, separator after it]
         hit = False
         while i < len(words):
-            if hit and not re.match(r"\[", words[i]):  # "Shanann Cathryn Watts": the rest of the name goes too
-                if re.match(r"(.+?)('s|’s|')$", words[i]) and out and out[-1].startswith("["):
-                    out[-1] = out[-1].rstrip("'’s") + re.match(r".+?('s|’s|')$", words[i]).group(1)
+            # "Shanann Cathryn Watts": the rest of the name goes too (same line only)
+            if hit and not re.match(r"\[", words[i]) and "\n" not in seps[i - 1]:
+                if re.match(r"(.+?)('s|’s|')$", words[i]) and out and out[-1][0].startswith("["):
+                    out[-1][0] = out[-1][0].rstrip("'’s") + re.match(r".+?('s|’s|')$", words[i]).group(1)
+                out[-1][1] = seps[i]
                 i += 1
                 continue
+            hit = False
             for k in (3, 2, 1):
-                if i + k > len(words):
+                if i + k > len(words) or any("\n" in x for x in seps[i:i + k - 1]):
                     continue
                 span = words[i:i + k]
                 suffix = ""
@@ -282,17 +286,19 @@ def redact(text: str, hashes: dict, plain: list[dict] | None = None) -> tuple[st
                 label = _lookup(hashes, " ".join(span))
                 if label:
                     # "Frank Rzucek" where only the surname is listed: the first name before it goes with it
-                    if k == 1 and out and not hit and re.fullmatch(NAME, out[-1]) and out[-1] not in _TITLE:
+                    if k == 1 and out and re.fullmatch(NAME, out[-1][0]) and out[-1][0] not in _TITLE \
+                            and "\n" not in out[-1][1]:
                         out.pop()
-                    out.append(label + suffix)
+                    out.append([label + suffix, seps[i + k - 1]])
                     n += 1
                     i += k
                     hit = not suffix
                     break
             else:
-                out.append(words[i])
+                out.append([words[i], seps[i]])
                 i += 1
-        return " ".join(out)
+        return "".join(w + sp for w, sp in out)
+
     text = _CAND.sub(sub_run, text)
     # one token per person: "[child] [child] [relative]" -> "[child]" (the strongest label)
     text = re.sub(r"\[(?:child|victim|relative|witness)\](?:\s+\[(?:child|victim|relative|witness)\])+",
@@ -345,7 +351,11 @@ class RedactionLeak(RuntimeError):
     """A protected name is still present in an output file: the build fails."""
 
 
-OUTPUTS = ("report.md", "record.md", "prospect.md", "graph.html", "leads.csv", "evidence.csv")
+OUTPUTS = ("report.md", "record.md", "prospect.md", "graph.html", "leads.csv", "evidence.csv", "EVIDENCE.md",
+           "evidence_items.csv", "manifest.json")
+# lc evidence: request drafts, the evidence pack, and the sidecar of every fetched file
+OUTPUT_GLOBS = ("drafts/*.md", "evidence-pack/*.md", "evidence-pack/*.csv", "evidence-pack/*.json",
+                "evidence/raw/*.json")
 
 
 def scan(case, extra: dict[str, str] | None = None) -> dict:
@@ -362,6 +372,10 @@ def scan(case, extra: dict[str, str] | None = None) -> dict:
         p = case.dir / name
         if p.exists():
             texts[name] = p.read_text(encoding="utf-8", errors="replace")
+    for g in OUTPUT_GLOBS:
+        for p in sorted(case.dir.glob(g)):
+            if ".bak-" not in p.name:
+                texts[str(p.relative_to(case.dir))] = p.read_text(encoding="utf-8", errors="replace")
     for name, txt in (extra or {}).items():
         texts[name] = txt
     for name, txt in texts.items():

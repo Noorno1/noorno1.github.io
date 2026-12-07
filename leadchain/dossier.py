@@ -1054,6 +1054,42 @@ class Dossier:
             out.append(self.empty("No media items."))
         return out
 
+    def evidence_section(self) -> list:
+        """lc evidence: the primary-evidence catalog (identity-matched items by kind; links unless downloaded)."""
+        if not (self.case.dir / "evidence_items.csv").exists():
+            return []
+        from evidence.core import KIND_LABEL
+        from evidence.guard import may_fetch
+        from evidence.model import KINDS, MONETIZATION, Catalog
+        items = sorted(Catalog(self.case).items.values(), key=lambda i: i.item_id)
+        matched = [i for i in items if i.identity_status == "matched"]
+        out = self.h1("Primary evidence", t("Court filings, agency releases, booking records and official video "
+                                            "found in lawful public sources (lc evidence). " + MONETIZATION +
+                                            " Copyrighted third-party video is a link only."))
+        if not matched:
+            out.append(self.empty("No identity-matched evidence items. See EVIDENCE.md for what was searched."))
+        for k in KINDS:
+            group = [i for i in matched if i.kind == k]
+            if not group:
+                continue
+            out.append(self.h2(KIND_LABEL.get(k, k)))
+            rows = [["Item", "Title and source", "Record status / licence", "Copy"]]
+            for i in group:
+                ok, why = may_fetch(i)
+                copy = (f"downloaded<br/>{t(i.sha256[:16])}" if i.fetched else
+                        ("can be downloaded" if ok else "link only"))
+                rows.append([i.item_id, f"{t(i.title)}<br/>{link(i.url, registered_domain(i.url))} · {t(i.source_name)}",
+                             f"{t(i.public_record_status)}<br/>{t(i.licence)}", copy])
+            out.append(self.table(rows, [9, 55, 22, 14]))
+        others = [i for i in items if i.identity_status != "matched"]
+        if others:
+            out.append(self.h2("Not this person, or not confirmed"))
+            rows = [["Item", "Source", "Identity"]]
+            for i in others:
+                rows.append([i.item_id, registered_domain(i.url), t(f"{i.identity_status}: {i.identity_anchors}")])
+            out.append(self.table(rows, [10, 30, 60]))
+        return out
+
     def chains_section(self) -> list:
         out = self.h1("Lead chains", t("Each verified lead traced back to the case root, so every fact shows how it "
                                        "was found."))
@@ -1196,6 +1232,7 @@ class Dossier:
         st += self.footprint_section()
         st += self.people_section()
         st += self.media_section()
+        st += self.evidence_section()
         st += self.chains_section()
         st += self.status_section("open", "Open leads", "Found but not confirmed. Highest confidence first.")
         st += self.status_section("needs-public-confirm", "Needs public confirmation",

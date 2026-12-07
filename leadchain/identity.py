@@ -144,8 +144,11 @@ def name_spans(text: str, names: list[str]) -> tuple[list[tuple[int, int]], set[
             continue
         first, middles, last = p
         wanted |= {m[0] for m in middles}
-        rx = re.compile(r"\b" + re.escape(first) + r"((?:\s+(?!(?:and|or|of|the|was|is|to|de|van|von)\b)"
-                        r"[a-z][a-z'-]*\.?){0,2})\s+" + re.escape(last) + r"\b")
+        # a middle word is an initial ("j." / "j") or a name with no full stop after it: "watts. christopher watts"
+        # (a sentence end, then the name again) is two mentions, not a middle name "watts"
+        own = "|".join(re.escape(x) for x in {first, last})
+        rx = re.compile(r"\b" + re.escape(first) + r"((?:\s+(?!(?:and|or|of|the|was|is|to|de|van|von|" + own +
+                        r")\b)(?:[a-z]\.?|[a-z][a-z'-]+)(?![\w.])){0,2})\s+" + re.escape(last) + r"\b")
         for m in rx.finditer(t):
             mid = [w.strip(".") for w in m.group(1).split()]
             if len(mid) == 1 and len(mid[0]) == 1:  # a middle initial: "Christopher J. Watts"

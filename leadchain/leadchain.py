@@ -17,6 +17,11 @@
   leadchain.py record     <case>      (criminal-record sheet: record.md)
   leadchain.py set-role   <case> charged|convicted|official|public-figure|...
   leadchain.py platforms   (every platform and country covered)
+  leadchain.py evidence discover <case> [--sources all|courtlistener,statecourt,...] [--budget 40]
+  leadchain.py evidence list <case> [--kind bodycam] [--status agency-released]
+  leadchain.py evidence fetch <case> E0001 [E0002 ...]   (public records with a licence that allows a copy only)
+  leadchain.py evidence pack <case>                       (cases/<slug>/evidence-pack/)
+  leadchain.py evidence request-draft <case> "Agency" --items E0003 ...   (a draft file; never sent)
   leadchain.py list
 Exit codes: 0 ok · 2 usage · 3 guardrail refusal · 4 LLM unavailable · 5 run failed (job marked failed)
 """
@@ -108,6 +113,10 @@ def cmd_expand(a):
     res = expand(c, _llm(a), depth_cap=a.depth, budget=a.budget, usernames=not a.no_usernames,
                  wmn_sites=a.wmn_sites, maigret_top=a.maigret_top)
     print(json.dumps(res, indent=2))
+    if getattr(a, "evidence", False):
+        c = _case(a)
+        _evidence_discover(c, "all", a.evidence_budget, _llm(a))
+        _final_scan(c)
 
 
 def _module_job(a, kind, fn):
@@ -313,6 +322,12 @@ def cmd_lookup(a):
         c = Case(c.slug)
         print(json.dumps(expand(c, _llm(a), budget=a.budget), indent=2))
     c = Case(c.slug)
+    if getattr(a, "evidence", False):
+        try:
+            _evidence_discover(c, "all", getattr(a, "evidence_budget", 40), _llm(a))
+            c = Case(c.slug)
+        except GuardrailError as e:  # e.g. the subject is not (yet) established as a charged/convicted person
+            print(f"evidence catalog not run: {e}", file=sys.stderr)
     report.write(c)
     pdf = _dossier(c)
     graph.write(c)
@@ -327,6 +342,44 @@ def cmd_lookup(a):
         bar = "!" * 78
         print(f"\n{bar}\n{alarm}\n{bar}", file=sys.stderr)
         sys.exit(4)
+
+
+def _evidence_discover(c, sources: str, budget: int, llm) -> dict:
+    from evidence import core
+    names = None if sources in ("", "all") else [x.strip() for x in sources.split(",") if x.strip()]
+    try:
+        rep = core.discover(c, names, budget, llm)
+    except ValueError as e:
+        print(f"usage: {e}", file=sys.stderr)
+        sys.exit(2)
+    for s in rep["sources"].values():
+        print("  " + s["summary"], file=sys.stderr)
+    matched = sum(1 for i in core.list_items(c) if i.identity_status == "matched")
+    print(f"evidence: {len(core.list_items(c))} item(s) catalogued, {matched} identity-matched, nothing downloaded "
+          f"(use: ./lc evidence fetch {c.slug} ITEM_ID). See {c.dir / 'EVIDENCE.md'}", file=sys.stderr)
+    return rep
+
+
+def cmd_evidence(a):
+    """lc evidence: catalog primary evidence from lawful public sources (no downloads unless `fetch`)."""
+    from evidence import core
+    c = _case(a)
+    if a.ev == "discover":
+        llm = LLM(enabled=not a.no_llm)
+        _evidence_discover(c, a.sources, a.budget, llm)
+    elif a.ev == "list":
+        for i in core.list_items(c, a.kind or "", a.status or ""):
+            print(f"{i.item_id}\t{i.kind}\t{i.identity_status}\t{i.public_record_status}\t{i.licence}\t"
+                  f"{'fetched' if i.fetched else '-'}\t{c.redact_output(i.title)[:90]}\t{i.url}")
+    elif a.ev == "fetch":
+        for iid, ok, why in core.fetch(c, a.item_ids):
+            print(f"{iid}: {why}")
+    elif a.ev == "pack":
+        print("evidence pack:", core.pack(c))
+    elif a.ev == "request-draft":
+        path = core.request_draft(c, a.agency, a.items or [], fee_cap=a.fee_cap)
+        print(f"DRAFT written (not sent): {path}\nReview it and send it yourself; LeadChain never sends requests.")
+    _final_scan(c)
 
 
 def cmd_seed_pack(a):
@@ -434,6 +487,9 @@ def main(argv=None):
         if name == "expand":
             s.add_argument("--depth", type=int, default=config.DEFAULT_DEPTH_CAP)
             s.add_argument("--budget", type=int, default=config.DEFAULT_BUDGET)
+            s.add_argument("--evidence", action="store_true", help="then catalog primary evidence (lc evidence "
+                           "discover; nothing is downloaded)")
+            s.add_argument("--evidence-budget", type=int, default=40)
         if name == "footprint":
             s.add_argument("--person")
         if name == "media":
@@ -475,6 +531,9 @@ def main(argv=None):
     s.add_argument("--budget", type=int, default=40, help="max pages fetched")
     s.add_argument("--footprint", action="store_true",
                    help="if matched, verified sources show a charge or conviction, continue into the full footprint")
+    s.add_argument("--evidence", action="store_true",
+                   help="then catalog primary evidence (lc evidence discover; nothing is downloaded)")
+    s.add_argument("--evidence-budget", type=int, default=40)
     s.add_argument("--no-llm", action="store_true")
     s.add_argument("--no-obsidian", action="store_true")
     s.add_argument("--vault", help="Obsidian vault folder (default from config: %s)" % config.OBSIDIAN_DIR)
@@ -512,6 +571,34 @@ def main(argv=None):
 
     s = sub.add_parser("list")
     s.set_defaults(fn=cmd_list)
+
+    s = sub.add_parser("evidence", help="catalog primary evidence from lawful public sources (see EVIDENCE.md)")
+    ev = s.add_subparsers(dest="ev", required=True)
+    e = ev.add_parser("discover", help="search the sources and write the catalog (no downloads)")
+    e.add_argument("case")
+    e.add_argument("--sources", default="all",
+                   help="all, or a comma list of: courtlistener,statecourt,agency,mugshot,youtube,archive,muckrock")
+    e.add_argument("--budget", type=int, default=40, help="max requests across all sources")
+    e.add_argument("--no-llm", action="store_true", help="keyword rules only (Qwen is used only for video kinds)")
+    e.set_defaults(fn=cmd_evidence)
+    e = ev.add_parser("list", help="list catalogued items")
+    e.add_argument("case")
+    e.add_argument("--kind")
+    e.add_argument("--status", help="a record status, identity status, licence, or 'fetched'")
+    e.set_defaults(fn=cmd_evidence)
+    e = ev.add_parser("fetch", help="download items that are public records with a licence that allows a copy")
+    e.add_argument("case")
+    e.add_argument("item_ids", nargs="+")
+    e.set_defaults(fn=cmd_evidence)
+    e = ev.add_parser("pack", help="write cases/<slug>/evidence-pack/ (files, manifest.json, CSV, EVIDENCE.md)")
+    e.add_argument("case")
+    e.set_defaults(fn=cmd_evidence)
+    e = ev.add_parser("request-draft", help="write a records-request DRAFT to drafts/ (never sent)")
+    e.add_argument("case")
+    e.add_argument("agency")
+    e.add_argument("--items", nargs="*", default=[])
+    e.add_argument("--fee-cap", type=int, default=25, help="ask for a quote before any fee above this (USD)")
+    e.set_defaults(fn=cmd_evidence)
 
     a = p.parse_args(argv)
     if getattr(a, "max_handles", None) is not None:
