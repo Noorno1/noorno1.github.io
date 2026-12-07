@@ -408,4 +408,4 @@ def build(case) -> str:
 
 
 def write(case):
-    return safe_write(case.dir / "graph.html", build(case))
+    return safe_write(case.dir / "graph.html", case.redact_output(build(case)))

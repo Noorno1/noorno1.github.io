@@ -61,6 +61,6 @@ Profile: {case.profile} · Subject: {case.subject['name']} ({case.subject.get('r
 
 ## Top verified facts
 """ + "\n".join([f"- {l.summary[:200]} ({l.source_tier}, {l.source_url})" for l in ver[:40] if l.type == "claim" and is_fact(l)][:10]) + "\n"
-    path = safe_write(check_path(vault / f"{note_name(case)}.md", write=True), body)
+    path = safe_write(check_path(vault / f"{note_name(case)}.md", write=True), case.redact_output(body))
     link_hub(vault, hub, note_name(case))
     return path

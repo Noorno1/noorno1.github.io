@@ -200,7 +200,7 @@ def build(case) -> str:
 
 
 def write(case):
-    return safe_write(case.dir / "report.md", build(case))
+    return safe_write(case.dir / "report.md", case.redact_output(build(case)))
 
 
 # ---------------------------------------------------------------- sales prospect
@@ -266,4 +266,4 @@ def build_prospect(case) -> str:
 def write_prospect(case):
     if case.profile != "sales-prospect":
         raise ValueError("prospect.md is only for the sales-prospect profile")
-    return safe_write(case.dir / "prospect.md", build_prospect(case))
+    return safe_write(case.dir / "prospect.md", case.redact_output(build_prospect(case)))

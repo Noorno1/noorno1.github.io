@@ -152,9 +152,18 @@ def setup_fonts() -> dict:
 _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
+# set by Dossier.write: the case's output redaction pass, and the text drawn into the PDF (for the final scan)
+_REDACT = None
+LAST_TEXT: list[str] = []
+
+
 def t(s) -> str:
-    """Escape for Paragraph markup and route characters the body font lacks to the Unicode fallback."""
+    """Escape for Paragraph markup and route characters the body font lacks to the Unicode fallback.
+    Every string passes the case's redaction pass first and is recorded for the final redaction scan."""
     s = _CTRL.sub("", str(s if s is not None else ""))
+    if _REDACT is not None:
+        s = _REDACT(s)
+    LAST_TEXT.append(s)
     out, run = [], []
 
     def flush():
@@ -1212,9 +1221,15 @@ class Dossier:
         if path.exists():
             from store import backup
             backup(path)
+        global _REDACT
         doc = _Doc(path, self)
         self._fw = doc.width - 12  # frame padding
-        doc.multiBuild(self.story(), canvasmaker=_NumberedCanvas)
+        _REDACT = self.case.redact_output
+        LAST_TEXT.clear()
+        try:
+            doc.multiBuild(self.story(), canvasmaker=_NumberedCanvas)
+        finally:
+            _REDACT = None
         return path
 
 

@@ -162,6 +162,32 @@ def _dossier(c, required: bool = False):
     return dossier.write(c)
 
 
+def _final_scan(c, extra_paths=()) -> dict:
+    """Bug 5: the last step of every build. Any protected name (minor, victim's relative, private witness) still in
+    an output (report, record sheet, PDF text, graph, leads/evidence CSV, Obsidian note) fails the build (exit 3)."""
+    import protect
+    c.save()  # leads.csv / evidence.csv get the latest redact list before they are scanned
+    extra = {}
+    try:
+        import dossier
+        if dossier.LAST_TEXT:
+            extra["dossier.pdf (text drawn into the PDF)"] = "\n".join(dossier.LAST_TEXT)
+    except ImportError:
+        pass
+    for p in extra_paths:
+        if p and Path(p).exists():
+            extra[Path(p).name] = Path(p).read_text(encoding="utf-8", errors="replace")
+    res = protect.scan(c, extra)
+    c.save()
+    if res["leaks"]:
+        print("REDACTION SCAN: FAIL — protected names still present in: " +
+              "; ".join(f"{k} ({', '.join(v)})" for k, v in res["leaks"].items()), file=sys.stderr)
+        raise SystemExit(3)
+    print(f"redaction scan: PASS ({len(res['checked'])} outputs checked, {res['names_on_list']} protected "
+          f"name variants on the redact list)", file=sys.stderr)
+    return res
+
+
 def cmd_report(a):
     import graph, obsidian, report
     c = _case(a)
@@ -172,9 +198,11 @@ def cmd_report(a):
     if not a.no_pdf:
         print("case file:", _dossier(c))
     print("graph:", graph.write(c))
+    note = None
     if not a.no_obsidian:
-        print("obsidian:", obsidian.write(c, vault=a.vault))
-    c.save()
+        note = obsidian.write(c, vault=a.vault)
+        print("obsidian:", note)
+    _final_scan(c, [note])
 
 
 def cmd_dossier(a):
@@ -280,8 +308,8 @@ def cmd_lookup(a):
     report.write(c)
     pdf = _dossier(c)
     graph.write(c)
-    if not a.no_obsidian:
-        obsidian.write(c, vault=a.vault)
+    note = obsidian.write(c, vault=a.vault) if not a.no_obsidian else None
+    _final_scan(c, [note])
     print((c.dir / "record.md").read_text())
     print(f"\nFiles: {c.dir / 'record.md'} · {c.dir / 'report.md'} · {c.dir / 'graph.html'}"
           + (f" · {pdf}" if pdf else ""))

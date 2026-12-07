@@ -611,6 +611,64 @@ def record_digest(case) -> dict:
             "searched": bool(rows) or any(l.found_by.startswith("record") for l in case.leads.values())}
 
 
+FUTURE_RE = re.compile(r"(?i)\b(faces?|facing|could (?:face|get|receive|serve)|will (?:be|face|serve|go)|would (?:face|serve|be)|"
+                       r"may (?:face|be|serve)|might (?:face|be)|is expected to|expected to be|awaits?|awaiting|"
+                       r"is scheduled to|pending|if convicted|potential(?:ly)?)\b")
+DONE_VERB = {"arrest": "was arrested", "charge": "was charged", "plea": "pleaded", "conviction": "was convicted",
+             "sentence": "was sentenced", "acquittal": "was acquitted or had charges dropped", "release": "was released",
+             "trial": "stood trial", "appeal": "appealed", "wanted": "was the subject of a wanted notice"}
+
+
+def resolved_timeline(dg: dict) -> list[str]:
+    """One line per matched, verified fact event, oldest first, with the source's own words."""
+    lines = []
+    for d, ev, l in dg.get("timeline", []):
+        lines.append(f"{d.isoformat()} — {EVENT_LABEL.get(ev, ev)}: {l.summary[:300]}")
+    return lines
+
+
+def plain_summary(case, dg: dict) -> str:
+    """The timeline as one plain sentence (no LLM): past tense for everything that has happened."""
+    seen, parts = set(), []
+    for d, ev, l in dg.get("timeline", []):
+        if (ev, d) in seen:
+            continue
+        seen.add((ev, d))
+        what = re.search(r"\bsentenced (?:\w+ )?to ([^.;]{3,120})", l.summary) if ev == "sentence" else None
+        parts.append(f"{DONE_VERB.get(ev, ev)} on {d.isoformat()}" + (f" (to {what.group(1).strip()})" if what else ""))
+    if not parts:
+        return ""
+    return f"Per the matched, verified sources, {case.subject['name']} " + "; ".join(parts) + "."
+
+
+def timeline_summary(case, llm, dg: dict) -> tuple[str, str]:
+    """Bug 6: the LLM gets the RESOLVED timeline (latest event wins), not loose quotes, and must use the past tense
+    for events that already happened. A summary that still uses future or conditional wording about them (or names
+    a protected person) is rejected; the plain-code timeline sentence is used instead."""
+    lines = resolved_timeline(dg)
+    if not lines:
+        return "Summary", plain_summary(case, dg)
+    d, ev, _ = dg["timeline"][-1]
+    sys_p = ("You write a factual summary for a case file. Use ONLY the timeline given. Every event in it has "
+             "ALREADY HAPPENED: write in the past tense. Never use future or conditional wording (faces, facing, "
+             "could, would, will, may, might, expected to, pending, if convicted) about these events. The LAST "
+             f"event is the current status: {EVENT_LABEL.get(ev, ev)} on {d.isoformat()}. Do not name children, "
+             "relatives or witnesses. No addresses, phone numbers or emails. At most 80 words.")
+    user = "Resolved timeline (oldest first; the latest event wins):\n" + "\n".join(lines)
+    try:
+        out = " ".join(llm.chat(sys_p, user).split())
+    except Exception:
+        out = ""
+    out = re.sub(r"(?s)<think>.*?</think>", "", out).strip()
+    words = out.split()
+    out = " ".join(words[:90])
+    if out and not FUTURE_RE.search(out) and case.redact_output(out) == out:
+        return "Summary (local LLM, from the resolved timeline only)", out
+    why = ("it used future or conditional wording for events that already happened" if out and FUTURE_RE.search(out)
+           else "it named a protected person" if out else "the local LLM gave no answer")
+    return f"Summary (plain code from the resolved timeline; the local LLM text was rejected: {why})", plain_summary(case, dg)
+
+
 def write_sheet(case, llm=None):
     name = case.subject["name"]
     dg = record_digest(case)
@@ -645,8 +703,8 @@ def write_sheet(case, llm=None):
         l = m["leads"][0]
         L.append(f"- **{EVENT_LABEL.get(ev, ev)}**: “{l.summary}” ({l.source_tier}, <{l.source_url}>)")
     if llm is not None and getattr(llm, "enabled", False) and merged:
-        text = "\n".join(m["leads"][0].summary for m in merged.values())
-        L += ["", f"Summary (local LLM, from the quotes above only): {llm.summarise(text, 80)}"]
+        label, summary = timeline_summary(case, llm, dg)
+        L += ["", f"{label}: {summary}"]
     photos = [l for l in case.leads.values() if l.found_by == "record:photo"]
     L += ["", "## Photos", ""]
     for p in photos:
@@ -709,4 +767,4 @@ def write_sheet(case, llm=None):
     if role and case.subject.get("role") not in ("charged", "convicted"):
         L += ["", f"> The matched, verified sources show this person was **{role}**. To allow a full digital footprint, run "
                   f"`./lc set-role {case.slug} {role}` after checking the events above."]
-    return safe_write(case.dir / "record.md", "\n".join(L) + "\n")
+    return safe_write(case.dir / "record.md", case.redact_output("\n".join(L) + "\n"))

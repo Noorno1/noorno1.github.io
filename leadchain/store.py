@@ -213,6 +213,11 @@ class Case:
     def save(self, recompute: bool = True):
         if recompute:
             self.recompute_statuses()
+        if self.meta.get("redact_hashes"):  # names found on later pages: redact them in earlier leads too
+            for lead in self.leads.values():
+                lead.summary, lead.notes = self.redact_output(lead.summary), self.redact_output(lead.notes)
+            for e in self.evidence:
+                e.quote = self.redact_output(e.quote)
         rows = []
         for lead in sorted(self.leads.values(), key=lambda l: l.lead_id):
             d = asdict(lead)
@@ -247,7 +252,21 @@ class Case:
         biz = self.business_domains()
         on_biz = bool(source_url) and biz and registered_domain(source_url) in biz
         mode = "business" if (self.redact_mode == "business" and on_biz) else "strict"
-        return redact(text, mode=mode, business_domains=biz, protected=self.protected())[0]
+        if text and self.profile != "sales-prospect":  # minors, victims' relatives, private witnesses join the list
+            import protect
+            protect.remember(self, protect.detect(text, [self.subject["name"]] + list(self.subject.get("aliases", []))))
+        out = redact(text, mode=mode, business_domains=biz, protected=self.protected())[0]
+        return self.redact_output(out)
+
+    def redact_output(self, text: str) -> str:
+        """The one redaction pass every output goes through (report, record sheet, PDF, graph, Obsidian note,
+        LLM summary): protected names from the hashed redact list and the add-person list. No address regexes."""
+        hashes = self.meta.get("redact_hashes") or {}
+        plain = [p for p in self.protected() if p.get("redact_as")]
+        if not text or not (hashes or plain):
+            return text
+        import protect
+        return protect.redact(text, hashes, plain)[0]
 
     # -- people
     def add_person(self, name: str, role: str, redact_as: str = "", aliases=()):

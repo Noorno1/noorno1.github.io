@@ -171,9 +171,13 @@ _EURO_WORDS = (r"(?:rue|avenue|av\.|boulevard|bd|chemin|allée|impasse|place|qua
                r"paseo|plaza|camino|via|viale|piazza|corso|vicolo|rua|travessa|largo|ulica|ul\.|aleja|al\.)")
 _EURO_NAME = (r"\s+(?:(?:de|del|de la|des|du|della|di|da|do|dos|das|la|le|les|l'|d')\s*){0,2}[A-ZÀ-Ý][\wÀ-ÿ'’-]+"
               r"(?:\s+[A-ZÀ-Ý][\wÀ-ÿ'’-]+){0,3}")
+# number first ("12 rue de la Paix"): never a year ("met in 2010 via Facebook" is not an address) and never the
+# English "via" / "place"; street first ("Calle Mayor 5"): the number is not a year either.
+_EURO_FIRST = _EURO_WORDS.replace("|via|", "|").replace("|place|", "|")
+_NOT_YEAR = r"(?!(?:1[89]|20)\d{2}\b)"
 EURO_STREET_RE = re.compile(
-    r"(?i:\b\d{1,5}[a-z]?,?\s+" + _EURO_WORDS + r")" + _EURO_NAME +            # 12 rue de la Paix
-    r"|(?i:\b" + _EURO_WORDS + r")" + _EURO_NAME + r",?\s*(?:n[º°o]\.?\s*)?\d{1,5}[a-z]?\b")   # Calle Mayor 5
+    r"(?i:\b" + _NOT_YEAR + r"\d{1,5}[a-z]?,?\s+" + _EURO_FIRST + r")" + _EURO_NAME +            # 12 rue de la Paix
+    r"|(?i:\b" + _EURO_WORDS + r")" + _EURO_NAME + r",?\s*(?:n[º°o]\.?\s*)?" + _NOT_YEAR + r"\d{1,5}[a-z]?\b")   # Calle Mayor 5
 # Compound street names: "Hauptstraße 12", "Kerkstraat 4", "Storgatan 8", "Østergade 3"
 COMPOUND_STREET_RE = re.compile(
     r"\b[A-ZÄÖÜÅÆØ][a-zäöüßåæø-]+(?:straße|strasse|str\.|weg|gasse|platz|allee|ring|damm|ufer|steig|"
