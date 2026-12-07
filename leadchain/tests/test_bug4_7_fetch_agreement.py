@@ -183,6 +183,19 @@ class TestAgreementVerifies(unittest.TestCase):
         self.assertEqual(self.page.status, "verified")
         self.assertIn("verified by agreement", self.page.notes)
 
+    def test_publisher_social_account_stays_open(self):
+        """Agreement verifies claims and news pages only: a publisher's social account stays open."""
+        c = self.c
+        url = "https://x.com/CBSNews"
+        acc = c.add_lead("account", "CBS News on X (publisher account)", [self.page.lead_id], source_url=url,
+                         found_by="record:ddg")
+        c.add_evidence(acc.lead_id, self.cbs, "source", raw(c, "cbs.txt", self.cbs, "CBS News"))
+        c.add_evidence(acc.lead_id, self.wiki_url, "corroboration", raw(c, "dp.txt", self.wiki_url, "Denver Post"))
+        ingest.corroborate_all(c)
+        c.recompute_statuses()
+        self.assertEqual(acc.status, "open")
+        self.assertEqual(c.verified_by_agreement(acc), "")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
