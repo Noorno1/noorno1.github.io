@@ -77,6 +77,8 @@ EVENTS = OrderedDict([
     ("trial", r"\b(?:stood trial|went on trial|on trial|trial (?:began|started|opened|ended)|jury selection|testified|"
               r"retried|retrial (?:began|started|opened|ended)|(?:second|third) trial (?:began|started|opened|ended))\b"),
     ("appeal", r"\b(?:appealed|filed an appeal|appeals court|appellate court)\b"),
+    ("transfer", r"\b(?:was |were |been )?(?:transferred|moved|relocated|sent) to (?:a |the )?(?:[A-Z][\w.'-]+ ){0,4}"
+                 r"(?:Correctional (?:Institution|Facility|Center)|State Prison|Penitentiary|prison|federal prison)\b"),
     ("release", r"\b(?:released from (?:prison|jail|custody)|paroled|granted parole|released on bail|posted bond|freed from)\b"),
 ])
 # Events that are only POSSIBLE or in the future ("could face a life sentence", "will be sentenced", "if convicted").
@@ -100,7 +102,7 @@ POSSIBLE_LABEL = {"sentence": "Possible sentence (not a fact)", "conviction": "P
                   "arrest": "Possible arrest (not a fact)"}
 EVENT_LABEL = {"cert_denied": "Certiorari denied (U.S. Supreme Court)", "habeas": "Habeas corpus petition",
                "reversal": "Conviction reversed / new trial ordered", "mistrial": "Mistrial / hung jury",
-               "venue_change": "Venue changed", "filing": "Charges filed", "sentence": "Sentenced", "conviction": "Convicted", "acquittal": "Acquitted / dropped", "plea": "Plea",
+               "venue_change": "Venue changed", "filing": "Charges filed", "transfer": "Transferred (custody)", "sentence": "Sentenced", "conviction": "Convicted", "acquittal": "Acquitted / dropped", "plea": "Plea",
                "charge": "Charged", "arrest": "Arrested", "wanted": "Wanted", "trial": "Trial", "appeal": "Appeal",
                "release": "Released"}
 OFFENCE_RE = re.compile(r"(?i)\b(?:charged with|convicted of|pleaded guilty to|pled guilty to|guilty of|accused of|"

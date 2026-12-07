@@ -205,8 +205,12 @@ def cmd_report(a):
     c = _case(a)
     c.recompute_statuses()
     print("report:", report.write(c))
+    import briefs
     if c.profile == "sales-prospect":
         print("prospect:", report.write_prospect(c))
+        print("outreach card (DRAFT opener, never sent):", briefs.write_outreach_card(c))
+    elif c.profile == "crime":
+        print("scribe brief:", briefs.write_scribe_brief(c))
     if not a.no_pdf:
         print("case file:", _dossier(c))
     print("graph:", graph.write(c))
@@ -339,12 +343,14 @@ def cmd_lookup(a):
         except GuardrailError as e:  # e.g. the subject is not (yet) established as a charged/convicted person
             print(f"evidence catalog not run: {e}", file=sys.stderr)
     report.write(c)
+    import briefs
+    brief = briefs.write_scribe_brief(c)
     pdf = _dossier(c)
     graph.write(c)
     note = obsidian.write(c, vault=a.vault) if not a.no_obsidian else None
     _final_scan(c, [note])
     print((c.dir / "record.md").read_text())
-    print(f"\nFiles: {c.dir / 'record.md'} · {c.dir / 'report.md'} · {c.dir / 'graph.html'}"
+    print(f"\nFiles: {c.dir / 'record.md'} · {brief} · {c.dir / 'report.md'} · {c.dir / 'graph.html'}"
           + (f" · {pdf}" if pdf else ""))
     from crimerecord import verification_alarm
     alarm = verification_alarm(c)
