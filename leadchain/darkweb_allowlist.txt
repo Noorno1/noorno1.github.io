@@ -1,0 +1,2 @@
+# Dark-web allow-list (section D). One public case subject per line: charged or convicted only.
+# Never a victim, minor, relative or witness. Empty by default: nobody is searched.

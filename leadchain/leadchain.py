@@ -422,6 +422,21 @@ def cmd_queue_job(a):
     print(path)
 
 
+def cmd_darkweb(a):
+    """Section D: dark-web TEXT leads via the robin-safe container. Off unless darkweb.enabled AND Robin is present;
+    refused when isolation is not proven, a cloud LLM key is set, or the subject is not allow-listed."""
+    import darkweb
+    c = _case(a)
+    try:
+        res = darkweb.run(c, budget=a.budget)
+    except GuardrailError as e:
+        print(f"darkweb: not run: {e}", file=sys.stderr)
+        sys.exit(2)
+    print(json.dumps(res, indent=2))
+    print(f"leads: {c.dir / 'darkweb' / 'leads.jsonl'} (T4, needs-public-confirm, never verified); "
+          f"log: {c.dir / 'darkweb' / 'query-log.jsonl'}")
+
+
 def cmd_list(a):
     for s in list_cases():
         c = Case(s)
@@ -585,6 +600,10 @@ def main(argv=None):
     s.add_argument("--out", help="queue folder (default: config [hermes] queue_dir)")
     s.set_defaults(fn=cmd_queue_job)
 
+    s = sub.add_parser("darkweb", help="dark-web text leads via robin-safe (OFF by default; T4, never verified)")
+    s.add_argument("case")
+    s.add_argument("--budget", type=int, default=4, help="at most this many queries")
+    s.set_defaults(fn=cmd_darkweb)
     s = sub.add_parser("list")
     s.set_defaults(fn=cmd_list)
 

@@ -414,6 +414,8 @@ class Case:
         if depth is None:
             depth = min([self.leads[p].depth for p in parents] or [-1]) + 1
         tier = tier_of(source_url) if source_url else "T3"
+        if (found_by or "").startswith("robin"):  # D4: a dark-web lead is T4 whatever its address says
+            tier = "T4"
         lead = Lead(self.next_id(), ";".join(parents), self.slug, type_, summary, source_url, tier,
                     status, round(confidence, 2), found_by, depth, now_iso(), notes)
         if tier == "T4":
@@ -635,6 +637,8 @@ class Case:
 
     def recompute_statuses(self):
         for lead in self.leads.values():
+            if (lead.found_by or "").startswith("robin"):
+                lead.source_tier = "T4"  # D4: never verified, whatever else agrees with it
             if lead.source_tier == "T4":
                 lead.status = "needs-public-confirm"
                 continue

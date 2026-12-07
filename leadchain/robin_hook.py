@@ -1,4 +1,4 @@
-"""Dark-web hook for Robin (NOT active in this build).
+"""Dark-web hook for Robin (OFF by default: config darkweb.enabled; see darkweb.py for the guarded run).
 
 LeadChain itself never touches Tor or .onion hosts (guardrails.check_url
 refuses them). Robin, at ~/HermesOps/tools/robin, runs Tor inside Docker.
@@ -18,12 +18,15 @@ from pathlib import Path
 import config
 from guardrails import check_path, redact
 
-ENABLED = False  # flip only once Robin is installed and confirmed to run Tor inside Docker
+ENABLED = config.DARKWEB_ENABLED  # off by default; on only via darkweb.enabled / LEADCHAIN_DARKWEB=1
 
 
 def robin_available() -> bool:
+    """Docker is installed and the robin-safe compose is present at config.ROBIN_DIR."""
+    import shutil
     d = config.ROBIN_DIR
-    return d.exists() and any((d / n).exists() for n in ("docker-compose.yml", "compose.yaml", "Dockerfile"))
+    return bool(shutil.which("docker")) and d.exists() and any(
+        (d / n).exists() for n in ("docker-compose.yml", "compose.yaml"))
 
 
 def import_robin_results(case, jsonl_path: str | Path) -> list:

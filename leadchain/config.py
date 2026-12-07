@@ -109,3 +109,10 @@ HANDLE_SECONDS = float(_get("expand", "seconds_per_handle", "LEADCHAIN_HANDLE_SE
 # its limit (the cut is recorded in the case, so a replay makes the same cut) and prints per-stage timings.
 CRIME_TIME_LIMIT = int(_get("time", "crime_s", "LEADCHAIN_CRIME_TIME_LIMIT", 900))
 PROSPECT_TIME_LIMIT = int(_get("time", "prospect_s", "LEADCHAIN_PROSPECT_TIME_LIMIT", 300))
+
+# Section D (usefulness bench): the dark-web lead module. OFF by default. It runs only inside the robin-safe
+# container (Tor lives there, never in LeadChain), only when darkweb.enabled is true AND the container is present,
+# and only after robin_safe/prove_isolation.py passes. Its leads are T4, needs-public-confirm, never verified.
+DARKWEB_ENABLED = str(_get("darkweb", "enabled", "LEADCHAIN_DARKWEB", "false")).strip().lower() in ("1", "true", "yes")
+ROBIN_SAFE_DIR = ROBIN_DIR  # the robin-safe compose lives with Robin (~/HermesOps/tools/robin)
+DARKWEB_LLM_URL = "http://host.docker.internal:8766/v1"  # the local Qwen, seen from inside the container

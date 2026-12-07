@@ -1,0 +1,21 @@
+# robin-safe: Robin with Tor, isolated. Copy next to Robin (~/HermesOps/tools/robin) - see robin_safe/README.md.
+# prove_isolation.py must pass for this file before every run; ./lc darkweb runs it.
+services:
+  robin-safe:
+    build: .                       # Robin's own Dockerfile (Tor + Robin inside the container)
+    image: robin-safe:local
+    entrypoint: ["python3", "/robin-safe/robin_safe_run.py"]
+    read_only: true                # read-only root filesystem
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    privileged: false
+    tmpfs:                         # scratch only: Tor's state and temp files vanish with the container
+      - /tmp:size=64m,noexec,nosuid
+      - /var/lib/tor:size=32m
+    env_file: env.safe             # copy env.safe.example to env.safe; no cloud key may be in it
+    volumes:
+      - ./output:/output           # the ONE writable mount
+      - ./robin_safe_run.py:/robin-safe/robin_safe_run.py:ro
+      # never mount tor-hidden-service (or any HiddenServiceDir): prove_isolation.py fails if it appears
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # the local Qwen on the Mac, port 8766

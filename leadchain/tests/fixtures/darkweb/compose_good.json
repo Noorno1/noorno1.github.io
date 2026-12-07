@@ -1,0 +1,5 @@
+{"services": {"robin-safe": {"read_only": true, "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"],
+ "tmpfs": ["/tmp:size=64m"],
+ "volumes": [{"type": "bind", "source": "/Users/x/HermesOps/tools/robin/output", "target": "/output"},
+             {"type": "bind", "source": "/Users/x/HermesOps/tools/robin/robin_safe_run.py", "target": "/robin-safe/robin_safe_run.py", "read_only": true}],
+ "environment": {"LLM_BASE_URL": "http://host.docker.internal:8766/v1", "TEXT_ONLY": "1", "NO_DOWNLOADS": "1"}}}}
