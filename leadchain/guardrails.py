@@ -263,7 +263,7 @@ def redact(text: str, mode: str = "strict", business_domains: tuple[str, ...] = 
     text = GPS_RE.sub(_gps, text)
     for p in protected or []:
         label = p.get("redact_as")
-        if not label:
+        if not label or not p.get("name"):  # hashed entries are handled by the hashed redact list
             continue
         for variant in name_variants(p["name"]):
             folded = "".join((_fold(ch) or ch)[0] for ch in text).lower()
@@ -303,8 +303,11 @@ def role_of(case: dict, name: str) -> str | None:
     subj = case.get("subject", {})
     if subj.get("name", "").lower() == n or n in [a.lower() for a in subj.get("aliases", [])]:
         return subj.get("role")
+    import protect
+    h = protect._h(name)
     for p in case.get("people", []):
-        if p["name"].lower() == n or n in [a.lower() for a in p.get("aliases", [])]:
+        if (p.get("name") or "").lower() == n or n in [a.lower() for a in p.get("aliases", [])] \
+                or p.get("name_hash") == h or h in (p.get("alias_hashes") or []):  # protected people: hashes only
             return p.get("role")
     return None
 

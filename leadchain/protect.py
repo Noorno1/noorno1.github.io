@@ -329,6 +329,8 @@ def redact(text: str, hashes: dict, plain: list[dict] | None = None) -> tuple[st
     text = re.sub(r"\[(?:child|victim|relative|witness)\](?:\s+\[(?:child|victim|relative|witness)\])+",
                   lambda m: max(re.findall(r"\[\w+\]", m.group(0)), key=lambda x: _LABEL_RANK.get(x, 0)), text)
     for p in plain or []:
+        if not p.get("name"):
+            continue
         label = p.get("redact_as") or LABEL.get(p.get("role"), "[protected]")
         for v in [p["name"]] + ([p["name"].split()[0]] if len(p["name"].split()) > 1 else []):
             pat = re.compile(r"\b" + re.escape(v) + r"\b", re.I)
@@ -361,6 +363,8 @@ def scan_hits(text: str, hashes: dict, plain: list[dict] | None = None,
                 if label and not (subject_names and is_subject_name(span, subject_names)):
                     hits.append((label, span))
     for p in plain or []:
+        if not p.get("name"):
+            continue
         m = re.search(r"\b" + re.escape(p["name"]) + r"\b", text, re.I)
         if m:
             hits.append((p.get("redact_as") or p.get("role", "protected"), m.group(0)))

@@ -23,7 +23,11 @@
   leadchain.py evidence pack <case>                       (cases/<slug>/evidence-pack/)
   leadchain.py evidence request-draft <case> "Agency" --items E0003 ...   (a draft file; never sent)
   leadchain.py list
-Exit codes: 0 ok · 2 usage · 3 guardrail refusal · 4 LLM unavailable · 5 run failed (job marked failed)
+  leadchain.py run --name "Full Name" --profile crime|sales-prospect|client-research [--role subject] [--alias A]
+                   [--dob D] [--location L] [--case-number N] [--minutes 18] [--no-llm] [--refresh]   (v2)
+  leadchain.py replay <slug>      (v2: replay from tapes; live and replay verified sets must be identical)
+Exit codes (run/replay): 0 ok · 2 low coverage (< 50% critical facts) · 3 leak or rule violation · 5 replay differs
+Exit codes (others): 0 ok · 2 usage · 3 guardrail refusal · 4 LLM unavailable · 5 run failed (job marked failed)
 """
 from __future__ import annotations
 
@@ -437,6 +441,79 @@ def cmd_darkweb(a):
           f"log: {c.dir / 'darkweb' / 'query-log.jsonl'}")
 
 
+def cmd_run(a):
+    """LeadChain v2: one bounded run of one case (see DESIGN.md). Exit 0 ok, 2 low coverage, 3 leak/rule."""
+    import pipeline
+    from store import slugify
+    profile = a.profile
+    role = a.role or ("subject" if profile == "crime" else "")
+    slug = a.slug or slugify(a.company if (profile != "crime" and a.company) else a.name)
+    try:
+        c = Case(slug)
+        s = c.meta["subject"]
+        for al in a.alias or []:
+            if al not in s.setdefault("aliases", []):
+                s["aliases"].append(al)
+        for k, v in (("dob", a.dob), ("location", a.location), ("maiden_names", a.maiden), ("married_names", a.married)):
+            if v:
+                s[k] = v
+        for n in a.case_number or []:
+            if n not in s.setdefault("case_numbers", []):
+                s["case_numbers"].append(n)
+        c.save()
+    except FileNotFoundError:
+        c = Case.create(a.name, profile, case_name=a.case_name or "", aliases=a.alias or [], dob=a.dob or "",
+                        location=a.location or "", role="unknown" if profile == "crime" else "", slug=slug,
+                        country=a.country or "", case_numbers=a.case_number or [], company=a.company or "",
+                        domain=a.domain or "", **_facts(a))
+        if a.maiden or a.married:
+            c.meta["subject"]["maiden_names"] = a.maiden or []
+            c.meta["subject"]["married_names"] = a.married or []
+            c.save()
+    for spec in a.protect or []:  # e.g. --protect "victim:Full Name" (stored as hashes only)
+        prole, _, pname = spec.partition(":")
+        if prole and pname:
+            c.add_person(pname.strip(), prole.strip())
+    c.save()
+    print(f"case {c.slug}: {profile} run, budget {a.minutes:g} min, LLM {'off' if a.no_llm else 'Qwen'}", file=sys.stderr)
+    man = pipeline.run(c, _llm(a), minutes=a.minutes, cli_role=role, refresh=a.refresh)
+    _print_manifest(man)
+    sys.exit(man["exit_code"])
+
+
+def _print_manifest(man: dict):
+    cov = man.get("coverage") or {}
+    print(f"\n== {man['slug']} ({man['mode']}) ==")
+    print(f"critical facts verified: {cov.get('verified', 0)}/{cov.get('total', 0)} ({round(100 * cov.get('share', 0))}%)")
+    for i in cov.get("items", []):
+        print(f"  [{'x' if i['verified'] else ' '}] {i['label']}" + (f": {i['value']}" if i["verified"] else ""))
+    print(f"namesakes sealed: {man.get('sealed_namesakes', 0)} · dropped as noise: "
+          + (", ".join(f"{k} {v}" for k, v in sorted((man.get('dropped') or {}).items())) or "none"))
+    for k, v in sorted((man.get("skipped") or {}).items()):
+        print(f"skipped {k}: {v}")
+    print(f"time: {man.get('seconds')}s · fetches: {(man.get('fetch') or {}).get('requests')}")
+    for k, v in sorted((man.get("files") or {}).items()):
+        print(f"  {k}: {v}")
+    print(f"exit {man['exit_code']}: {man.get('exit_reason')}")
+
+
+def cmd_replay(a):
+    """Replay a v2 run from its tapes (no network, no Qwen) and compare the verified sets (R5)."""
+    import pipeline
+    man, parity = pipeline.replay(a.case)
+    _print_manifest(man)
+    print(f"\nreplay parity: {'IDENTICAL' if parity['identical'] else 'DIFFERENT'} "
+          f"(live {parity['verified_live']} verified, replay {parity['verified_replay']})")
+    for x in parity["only_live"]:
+        print(f"  only live:   {x}")
+    for x in parity["only_replay"]:
+        print(f"  only replay: {x}")
+    code = man["exit_code"]
+    if not parity["identical"] and code == 0:
+        code = 5
+    sys.exit(code)
+
+
 def cmd_list(a):
     for s in list_cases():
         c = Case(s)
@@ -450,6 +527,34 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="leadchain", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("run", help="v2: one bounded run of a case (crime / sales-prospect / client-research)")
+    s.add_argument("--name", required=True, help="crime: the case subject; prospects: the decision maker")
+    s.add_argument("--profile", required=True, choices=["crime", "sales-prospect", "client-research"])
+    s.add_argument("--role", help="crime: charged|convicted|subject (default subject; inferred from verified "
+                                  "sources when they show it)")
+    s.add_argument("--alias", action="append")
+    s.add_argument("--maiden", action="append", help="maiden name(s): family name only, e.g. --maiden Smith")
+    s.add_argument("--married", action="append", help="married family name(s)")
+    s.add_argument("--dob")
+    s.add_argument("--location")
+    s.add_argument("--country")
+    s.add_argument("--case-number", action="append")
+    s.add_argument("--case-name")
+    s.add_argument("--company")
+    s.add_argument("--domain")
+    s.add_argument("--protect", action="append", metavar="ROLE:NAME",
+                   help="a protected person to redact everywhere (victim|minor|relative|witness), stored as hashes")
+    _fact_args(s)
+    s.add_argument("--slug")
+    s.add_argument("--minutes", type=float, default=18.0, help="time budget (default 18)")
+    s.add_argument("--no-llm", action="store_true")
+    s.add_argument("--refresh", action="store_true", help="ignore the page cache of earlier runs")
+    s.set_defaults(fn=cmd_run)
+
+    s = sub.add_parser("replay", help="v2: replay a run from its tapes and compare the verified sets")
+    s.add_argument("case")
+    s.set_defaults(fn=cmd_replay)
 
     s = sub.add_parser("new-case")
     s.add_argument("--name", required=True, help="full name of the subject / decision-maker")

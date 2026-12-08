@@ -113,7 +113,7 @@ def subject_names(case) -> list[str]:
 
 def ingest_url(case, f: Fetcher, llm, url: str, parent_id: str, found_by: str,
                max_claims: int = 8, lead_type: str = "document", title_hint: str = "",
-               into=None, archived: str = "", live_ok: bool = True) -> dict:
+               into=None, archived: str = "", live_ok: bool = True, gate=None, prefetched=None) -> dict:
     """Fetch url and add claim leads under a document lead. If `into` (an existing
     lead for this URL) is given it becomes the document; otherwise a new document
     lead is created under parent_id. Returns stats dict."""
@@ -123,8 +123,16 @@ def ingest_url(case, f: Fetcher, llm, url: str, parent_id: str, found_by: str,
         stats["doc"] = existing
         stats["how"] = "already"
         return stats
-    r, how = fetch_with_archive(f, url, purpose=found_by, archived=archived, live_ok=live_ok)
+    if prefetched is not None:  # v2: a page already fetched (a deferred page re-checked later)
+        r, how = prefetched
+    else:
+        r, how = fetch_with_archive(f, url, purpose=found_by, archived=archived, live_ok=live_ok)
     stats["how"] = how
+    if gate is not None and r is not None:  # v2 (R7): the noise gate decides before any lead is made
+        why = gate(r)
+        if why:
+            stats.update(dropped=why, response=(r, how))
+            return stats
     stats["extract"] = (r.meta or {}).get("_extract", "") if r is not None else ""
     parent = case.leads[parent_id]
     if r is None:

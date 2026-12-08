@@ -442,6 +442,9 @@ def run(case, f: Fetcher, llm, person: str | None = None, parent_id: str | None 
         n = 0
         for u in handles:
             deadline = time.monotonic() + config.HANDLE_SECONDS
+            run_dl = f.current_deadline() if hasattr(f, "current_deadline") else None  # v2: the run's phase budget
+            if run_dl is not None:
+                deadline = min(deadline, run_dl)
             n += len(wmn_check(case, f, u, fp.lead_id, max_sites=wmn_sites, deadline=deadline))
             n += len(sherlock_check(case, f, u, fp.lead_id, max_sites=wmn_sites, deadline=deadline))
             n += len(maigret_check(case, f, u, fp.lead_id, top=maigret_top, deadline=deadline))

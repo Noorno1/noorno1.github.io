@@ -218,7 +218,7 @@ class TestIsolationProof(unittest.TestCase):
         env = (ROOT / "robin_safe" / "env.safe.example").read_text()
         self.assertIn("host.docker.internal:8766/v1", env)
         self.assertNotIn("8765", env.split("(the old example said 8765)")[-1])
-        compose = (ROOT / "robin_safe" / "docker-compose.yml").read_text()
+        compose = (ROOT / "robin_safe" / "docker-compose.robin-safe.yml").read_text()
         self.assertIn("read_only: true", compose)
         self.assertIn("cap_drop: [ALL]", compose)
         self.assertNotRegex(compose.split("# never mount")[0], r"(?i)hidden")

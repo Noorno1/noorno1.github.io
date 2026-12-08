@@ -68,7 +68,7 @@ def run_job(case, kind: str, params: dict, fn):
 
 def expand(case, llm, depth_cap: int | None = None, budget: int | None = None, offline: bool = False,
            seed_modules: bool = True, usernames: bool = True, wmn_sites: int = 0, maigret_top: int = 300,
-           tape: bool = False, fetcher=None):
+           tape: bool = False, fetcher=None, time_limit: float | None = None):
     """tape: record every answer (redacted) and Qwen's answers for tools/bench_replay.py. fetcher: a prepared
     Fetcher (the replay's tape-backed one)."""
     depth_cap = config.DEFAULT_DEPTH_CAP if depth_cap is None else depth_cap
@@ -79,8 +79,8 @@ def expand(case, llm, depth_cap: int | None = None, budget: int | None = None, o
         llm.health()  # fail loudly before any work if the local LLM is unusable
         import timing
         replaying = bool(case.meta.get("replay_of"))
-        clock = timing.Clock(case, "expand", limit=config.PROSPECT_TIME_LIMIT if case.profile == "sales-prospect"
-                             else None)
+        clock = timing.Clock(case, "expand", limit=time_limit or (config.PROSPECT_TIME_LIMIT
+                             if case.profile == "sales-prospect" else None))
         f = fetcher or Fetcher(case, offline=offline)
         if tape and not replaying:  # U6: a replay can repeat this run exactly
             from datetime import date

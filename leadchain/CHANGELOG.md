@@ -1,5 +1,104 @@
 # LeadChain changelog
 
+## 2026-12-08 (v2: one-shot redesign, `./lc run`)
+
+A redesign from first principles. The design and every choice are explained in `DESIGN.md`. Qwen is still the only
+LLM, and `--no-llm` runs the whole pipeline. No model was downloaded and no check was weakened to pass a test.
+
+### R1: the time budget goes to reading, not back-offs
+- `pipeline.py`: a phased budget (default 18 minutes). Discovery ends at 25%, read at 55%, analysis at 80% and the
+  second hop at 90%. A phase can never use a later phase's time.
+- Discovery producers (CourtListener, primary documents, Wikipedia plus its references, press) run in parallel,
+  each with its own deadline. A hanging source is cut, reported, and the run goes on.
+- Read: the best 80 candidates, one lane per host, 8 workers (`Fetcher.prefetch`).
+  - Per-host locks replace the single politeness lock.
+  - A host that answers 401 or 429 (or a 403 to the browser-like retry) is marked unavailable at once, with no
+    back-off sleeps (`fast_fail`). One bad host never stalls the others.
+- Page cache: a rerun answers from the redacted pages earlier runs taped (at most 30 days old). `--refresh` turns
+  it off.
+- Prospect runs: the expand job gets the run's remaining time, and username probes respect the phase deadline.
+- Each discovery source reports `answered`/`failed`. A source that gave no answer is listed under `skipped`.
+
+### R2: a name model (`names.py`)
+- The model knows given and family names, middle names, initials, maiden and married names (`--maiden`,
+  `--married`, "née X"), titles and suffixes, particles ("van der", "al", "bin"), hyphenated names, "Last, First"
+  and nicknames both ways.
+- It reads captions: "State v. X" / "People v. X" (defendant) and "X v. State" (appellant). Middle names are
+  allowed, e.g. "People v. Scott Lee Peterson".
+- A middle word is a conflict only when it is not one of the subject's own words.
+- `identity.name_spans` and `surname_spans` use the model.
+- Unit-tested on the four bench names plus the held-out case.
+
+### R3: the role is inferred, never left "unknown" (`role.py`)
+- The role comes from verified or identity-matched T1/T2 material:
+  - court captions;
+  - events stated as fact;
+  - a DOC number or custody facility.
+- Otherwise it is taken from `--role` (default `subject`) instead of refusing.
+- Dark-web leads never set the role. The evidence step accepts `subject`.
+
+### R4: one redaction layer and a whole-folder scan (`redaction.py`)
+- Every text write inside a case passes the layer: `safe_write`, `safe_append`, backups, tapes, caches, logs and
+  the evidence cache. Protected-name slugs in URLs are replaced too.
+- Protected people are stored as hashes only, never their names. Old cases are migrated on load.
+- At the end of a run `reredact_folder` rewrites every text and gzip file with the final redaction list.
+  `final_scan` then reads every file in the case folder (text, gzip, the PDF text layer) and the Obsidian note.
+  A hit is exit 3, and the matched strings are printed to the console only.
+
+### R5: live and replay give the same verified set
+- Producers are collected in a fixed order, candidates are sorted with a total order, and analysis is serial.
+- Parallel reads go into a memo that is consumed, logged and taped in analysis order.
+- `run_date` is frozen. Qwen's answers are cached by prompt hash (`raw/tape/llm-cache.jsonl`).
+- The live run parses the redacted bytes it taped (the PDF text layer for PDFs), exactly as the replay does.
+- The replay plan is kept in `raw/tape/v2-plan.json`.
+- A replay prompt that is not in the cache gets the heuristic answer: never a crash, never a network call.
+- `./lc replay <slug>` prints the parity; a difference is exit 5.
+- Tested on the simulated Watts network:
+  - live and replay give identical verified sets;
+  - a negative control shows the replay differs without the Qwen cache.
+
+### R6: the dark web runs when it should, and says why when it does not
+- Root cause: Robin's own `docker-compose.yml` and the safe service file had the same name, so the `robin-safe`
+  service was never found. The safe file is now `robin_safe/docker-compose.robin-safe.yml`.
+- `darkweb.resolve_compose` finds the file that defines the service, or explains what is wrong.
+- `darkweb.health` checks that Docker answers, then the container's `--health`: Tor SOCKS up, the local Qwen
+  reachable.
+- When any check fails the run prints `dark web skipped: <reason>`, records it in the manifest and carries on.
+  It stays off by default. Dark-web leads stay T4, needs-public-confirm, and never count as verified.
+
+### R7: noise is dropped and counted
+- The gate in `ingest_url(gate=)` runs before any lead is made.
+  - A page needs the subject's first AND last name.
+  - It also needs one strong anchor. Pages without one are deferred and re-checked once facts are learned.
+- A noise pass removes unread search titles and dead references that name the subject without an anchor.
+- Counts go to `manifest.json` under `dropped`.
+- Namesakes are sealed:
+  - their address becomes `sealed:<hash>`;
+  - `sealed.jsonl` keeps only the hash, domain and reason;
+  - possible namesakes are taken out of every human-facing file. They are never listed.
+
+### Outputs and CLI
+- `./lc run` writes:
+  - `dossier.md` and `dossier.pdf`: verified facts with links and tiers, timeline, where they are now;
+  - `evidence.csv`: kind, url, source tier, licence/usage note;
+  - `scribe-brief.md` or `outreach-card.md`, and `record.md`;
+  - records-request drafts in `drafts/` (never sent);
+  - `graph.html`;
+  - `manifest.json`: counts, dropped noise, timings, skipped modules with reasons, coverage, exit code;
+  - `sealed.jsonl`;
+  - the Obsidian note, linked to `[[Tabish]]`.
+- The internal page ledger moved to `raw/evidence-ledger.csv`.
+- Exit codes: 0 ok, 2 low coverage (under 50% of the critical facts), 3 leak or rule broken, 5 replay differs.
+- `techstack.py`: the website's tech stack, from the public homepage HTML only.
+- Fix: an unreachable host is reported as unreachable, not as "robots.txt disallows".
+
+### Tests
+- `tests/test_v2_r2_names.py`, `tests/test_v2_r4_redaction_layer.py` and `tests/test_v2_pipeline.py` cover R1-R7,
+  the outputs and the exit codes.
+- They run against the simulated network and the reconstructed real-markup pages in `tests/fixtures/pages/`.
+- This container cannot reach the live sites. Save real pages on the Mac with
+  `tools/save_fixtures.py --case <slug> --bundle`.
+
 ## 2026-12-07 (retest 5, the usefulness bench and the dark-web module)
 
 Qwen is still the only LLM, and no model was downloaded. The hard rules are unchanged: no face recognition, drafts

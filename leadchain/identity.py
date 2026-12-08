@@ -114,7 +114,12 @@ def subject_identifiers(case) -> dict:
     cstate = cstate if cstate in CODE_TO_STATE else (state_of(cstate) or "")
     sentence = fold(s.get("sentence") or facts.get("sentence") or "")
     employer = fold(s.get("employer") or "")
-    return {"names": [s["name"]] + list(s.get("aliases", [])), "loc": tokens, "state": st, "born": born,
+    names = [s["name"]] + list(s.get("aliases", []))
+    given = (_model(names).parse(s["name"])[0] or [""])[0]
+    for fam in list(s.get("maiden_names", []) or []) + list(s.get("married_names", []) or []):
+        if given and fam:  # R2: "Jane Doe" for the maiden name Doe
+            names.append(f"{given} {fam}")
+    return {"names": names, "loc": tokens, "state": st, "born": born,
             "birth_year": year, "age_range": age_range, "dob_text": s.get("dob", ""), "case_numbers": cases,
             "jurisdiction": list(dict.fromkeys(j for j in juris if len(j) > 2)), "facilities": facilities,
             "judges": [j for j in dict.fromkeys(judges) if len(j) > 2], "custody": custody,
@@ -134,46 +139,33 @@ def _name_parts(name: str) -> tuple[str, list[str], str] | None:
     return parts[0], parts[1:-1], parts[-1]
 
 
+def _model(names: list[str]):
+    """R2 (v2): the name model for a list of names (primary first, then aliases). Cached per list."""
+    from names import model_for
+    key = tuple(names)
+    m = _MODELS.get(key)
+    if m is None:
+        m = _MODELS[key] = model_for(list(names))
+    return m
+
+
+_MODELS: dict = {}
+
+
 def name_spans(text: str, names: list[str]) -> tuple[list[tuple[int, int]], set[str], set[str]]:
-    """Full-name occurrences: First [middle...] Last or Last, First. Returns (spans, middles seen, wanted middles)."""
-    t = fold(text)
-    spans, seen, wanted = [], set(), set()
-    for n in names:
-        p = _name_parts(n)
-        if not p:
-            continue
-        first, middles, last = p
-        wanted |= {m[0] for m in middles}
-        # a middle word is an initial ("j." / "j") or a name with no full stop after it: "watts. christopher watts"
-        # (a sentence end, then the name again) is two mentions, not a middle name "watts"
-        own = "|".join(re.escape(x) for x in {first, last})
-        rx = re.compile(r"\b" + re.escape(first) + r"((?:\s+(?!(?:and|or|of|the|was|is|to|de|van|von|" + own +
-                        r")\b)(?:[a-z]\.?|[a-z][a-z'-]+)(?![\w.])){0,2})\s+" + re.escape(last) + r"\b")
-        for m in rx.finditer(t):
-            mid = [w.strip(".") for w in m.group(1).split()]
-            if len(mid) == 1 and len(mid[0]) == 1:  # a middle initial: "Christopher J. Watts"
-                seen.add(mid[0])
-            elif mid:  # a middle name: "Christopher Lee Watts"
-                seen.add(mid[0][0])
-            spans.append(m.span())
-        # "Christopher and Shanann Watts": a couple sharing the surname still names him in full
-        for m in re.finditer(r"\b" + re.escape(first) + r"\s+(?:and|&)\s+[a-z'-]+\s+" + re.escape(last) + r"\b", t):
-            spans.append(m.span())
-        for m in re.finditer(r"\b" + re.escape(last) + r",\s+" + re.escape(first) + r"\b", t):
-            spans.append(m.span())
-        # written as one word: "#ChrisWatts", "Chris_Watts" (tags, handles, URLs pasted into text)
-        for m in re.finditer(r"(?<![a-z])" + re.escape(first) + r"[-_.]?" + re.escape(last) + r"(?![a-z])", t):
-            spans.append(m.span())
-    return sorted(set(spans)), seen, wanted
+    """Full-name occurrences through the name model (names.py): given name or nickname, up to two middle words,
+    any family name (birth, maiden, married, hyphen parts); "Family, Given"; joined "#ChrisWatts".
+    Returns (spans, conflicting middle initials, {'*'} when there are conflicts else set()); a middle word that is
+    one of the subject's own names is never a conflict."""
+    m = _model(names)
+    spans = sorted({(a, b) for a, b, _ in m.full_spans(text)})
+    bad = m.middle_conflicts(text)
+    return spans, bad, ({"*"} if bad else set())
 
 
 def surname_spans(text: str, names: list[str]) -> list[tuple[int, int]]:
-    """Occurrences of the surname alone ('Watts pleaded guilty'), for pages that never give the name in full."""
-    t = fold(text)
-    out = []
-    for last in {p[2] for p in (_name_parts(n) for n in names) if p}:
-        out += [m.span() for m in re.finditer(r"\b" + re.escape(last) + r"\b", t)]
-    return sorted(set(out))
+    """Occurrences of a family name alone ('Watts pleaded guilty'), for pages that never give the name in full."""
+    return _model(names).surname_spans(text)
 
 
 def _positive_anchors(ids, text: str, record: dict | None = None) -> list[str]:

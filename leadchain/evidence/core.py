@@ -65,8 +65,7 @@ def _record(case, f):
         key = hashlib.sha256(url.encode()).hexdigest()[:24]
         text = any(t in (ctype or "").lower() for t in TEXT_TYPES)
         if text:
-            (d / f"{key}.body").write_text(guard.scrub_secrets(case.redact_output(
-                body.decode("utf-8", errors="replace"))), encoding="utf-8")
+            safe_write(d / f"{key}.body", guard.scrub_secrets(body.decode("utf-8", errors="replace")))
         index[url] = {"status": st, "content_type": ctype, "final_url": final, "file": f"{key}.body" if text else "",
                       "size": len(body or b"")}
         safe_write(idx_path, guard.scrub_secrets(json.dumps(index, indent=1)))
@@ -79,7 +78,7 @@ def _rerecord(case) -> None:
     """Redact the recorded answers again with the final redact list (names found later in the run)."""
     d = case.dir.joinpath(*HTTP_DIR)
     for p in d.glob("*.body"):
-        p.write_text(case.redact_output(p.read_text(encoding="utf-8")), encoding="utf-8")
+        safe_write(p, p.read_text(encoding="utf-8"))
 
 
 def replay_get(http_dir: Path):
@@ -311,7 +310,7 @@ def legal_basis(state: str | None, agency: str = "") -> str:
     return LEGAL.get(state or "", "the state's public records law")
 
 
-def request_draft(case, agency: str, item_ids: list[str], fee_cap: int = 25) -> Path:
+def request_draft(case, agency: str, item_ids: list[str], fee_cap: int = 25, kinds: list[str] | None = None) -> Path:
     """Write drafts/<date>-<agency>.md: DRAFT, not sent. There is no send step in LeadChain."""
     guard.check_subject(case)
     cat = Catalog(case)
@@ -324,6 +323,7 @@ def request_draft(case, agency: str, item_ids: list[str], fee_cap: int = 25) -> 
                    if agency.lower() in r["agency"].lower() or r["agency"].lower() in agency.lower()), "")
     cases = ", ".join(ids.get("case_numbers", [])) or "(case number not known)"
     asks = [f"- {i.title} ({KIND_LABEL.get(i.kind, i.kind)}; {i.url}; item {i.item_id})" for i in items] or \
+        [f"- {KIND_LABEL.get(k, k)} about this case" for k in (kinds or [])] or \
         ["- (describe the records: e.g. body-worn camera recordings, recorded interviews, 911 audio)"]
     name = case.subject["name"]
     body = [

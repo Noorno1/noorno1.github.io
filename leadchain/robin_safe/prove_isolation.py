@@ -35,8 +35,13 @@ HIDDEN = re.compile(r"(?i)tor[-_]?hidden[-_]?service|hidden_service|HiddenServic
 def load(args) -> dict:
     if args.config_json:
         return json.loads(Path(args.config_json).read_text())
-    out = subprocess.run(["docker", "compose", "--project-directory", args.dir, "config", "--format", "json"],
-                         capture_output=True, text=True, timeout=60, check=True)
+    f = getattr(args, "file", "") or ""
+    if not f:  # the robin-safe file next to Robin's own compose file (never Robin's own: R6)
+        cand = Path(args.dir) / "docker-compose.robin-safe.yml"
+        f = str(cand) if cand.exists() else ""
+    cmd = ["docker", "compose"] + (["-f", f] if f else ["--project-directory", args.dir]) + ["config", "--format",
+                                                                                           "json"]
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=True)
     return json.loads(out.stdout)
 
 
@@ -88,6 +93,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dir", default=str(Path.home() / "HermesOps" / "tools" / "robin"))
     ap.add_argument("--config-json", default="")
+    ap.add_argument("--file", default="", help="the compose file (default: <dir>/docker-compose.robin-safe.yml)")
     a = ap.parse_args(argv)
     try:
         cfg = load(a)

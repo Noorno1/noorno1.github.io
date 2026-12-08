@@ -102,12 +102,62 @@ def build_queries(case, budget: int) -> list[str]:
     return out[:max(1, budget)]
 
 
+def resolve_compose(robin_dir: Path | None = None) -> tuple[Path | None, str]:
+    """R6: the compose file in the Robin folder that DEFINES the service LeadChain runs (config.ROBIN_SERVICE).
+    Returns (path, '') or (None, reason). Read as text, so it works before Docker is up."""
+    d = Path(robin_dir or config.ROBIN_SAFE_DIR)
+    if not d.is_dir():
+        return None, f"Robin folder not found ({d})"
+    seen = []
+    for name in config.ROBIN_COMPOSE_NAMES:
+        p = d / name
+        if not p.exists():
+            continue
+        seen.append(name)
+        txt = p.read_text(encoding="utf-8", errors="replace")
+        if re.search(r"(?m)^services:\s*$", txt) and re.search(r"(?m)^\s{2,4}" + re.escape(config.ROBIN_SERVICE) +
+                                                           r":\s*$", txt):
+            return p, ""
+    if not seen:
+        return None, (f"no compose file in {d}: copy robin_safe/docker-compose.robin-safe.yml there "
+                      f"(see robin_safe/README.md)")
+    return None, (f"service '{config.ROBIN_SERVICE}' is not defined in {', '.join(seen)}: copy "
+                  f"robin_safe/docker-compose.robin-safe.yml next to Robin's own compose file")
+
+
+def health(robin_dir: Path | None = None, run=subprocess.run) -> tuple[bool, str]:
+    """R6: is the dark-web path usable right now? Docker answers, the service exists, and the container reports
+    Tor up and the local Qwen reachable (robin_safe_run.py --health). (ok, reason)."""
+    import shutil
+    if not shutil.which("docker"):
+        return False, "docker not installed"
+    comp, why = resolve_compose(robin_dir)
+    if comp is None:
+        return False, why
+    try:
+        r = run(["docker", "info"], capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            return False, "Docker is not running (start Docker Desktop)"
+        r = run(["docker", "compose", "-f", str(comp), "run", "--rm", config.ROBIN_SERVICE, "--health"],
+                capture_output=True, text=True, timeout=180)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, f"health check could not run ({type(e).__name__})"
+    out = " ".join((r.stdout + " " + r.stderr).split())[-300:]
+    if r.returncode != 0:
+        return False, f"container health check failed: {out or 'exit ' + str(r.returncode)}"
+    return True, out or "healthy"
+
+
 def prove_isolation(robin_dir: Path | None = None) -> tuple[bool, list[str]]:
-    """robin_safe/prove_isolation.py against the robin-safe compose (it reads `docker compose config`)."""
+    """robin_safe/prove_isolation.py against the robin-safe compose file (it reads `docker compose config`)."""
     script = config.ROOT / "robin_safe" / "prove_isolation.py"
     d = Path(robin_dir or config.ROBIN_SAFE_DIR)
+    comp, why = resolve_compose(d)
+    if comp is None:
+        return False, [f"FAIL: {why}"]
     try:
-        r = subprocess.run([sys.executable, str(script), "--dir", str(d)], capture_output=True, text=True, timeout=120)
+        r = subprocess.run([sys.executable, str(script), "--file", str(comp)], capture_output=True, text=True,
+                           timeout=120)
     except (OSError, subprocess.SubprocessError) as e:
         return False, [f"prove_isolation could not run: {type(e).__name__}"]
     lines = [x for x in (r.stdout + r.stderr).splitlines() if x.strip()]
@@ -119,7 +169,10 @@ def docker_runner(queries: list[str], budget: int, run_dir: Path) -> list[dict]:
     live in the container's single output mount (config.ROBIN_SAFE_DIR/output/<run>/)."""
     (run_dir / "queries.json").write_text(json.dumps({"queries": queries, "budget": budget}))
     rel = run_dir.name
-    cmd = ["docker", "compose", "-f", str(config.ROBIN_SAFE_DIR / "docker-compose.yml"), "run", "--rm", "robin-safe",
+    comp, why = resolve_compose(config.ROBIN_SAFE_DIR)
+    if comp is None:
+        raise GuardrailError(f"dark web skipped: {why}")
+    cmd = ["docker", "compose", "-f", str(comp), "run", "--rm", config.ROBIN_SERVICE,
            "--queries", f"/output/{rel}/queries.json", "--out", f"/output/{rel}/results.jsonl"]
     subprocess.run(cmd, check=True, timeout=60 * 30)
     res = run_dir / "results.jsonl"
@@ -166,6 +219,10 @@ def run(case, budget: int = 6, runner=None, isolation=None, robin_dir: Path | No
     ok, lines = (isolation or (lambda: prove_isolation(robin_dir)))()
     if not ok:
         raise GuardrailError("prove_isolation failed: " + "; ".join(lines[-6:]))
+    if runner is None:  # R6: the real container must report Tor up and the local Qwen reachable
+        ok, why = health(robin_dir)
+        if not ok:
+            raise GuardrailError(f"dark web skipped: {why}")
     queries = build_queries(case, budget)
     out_dir = check_path(case.dir / "darkweb", write=True)
     out_dir.mkdir(parents=True, exist_ok=True)

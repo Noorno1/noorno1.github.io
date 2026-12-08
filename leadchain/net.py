@@ -387,6 +387,11 @@ _TAG_OR_TEXT = re.compile(r"(<!--.*?-->|<[^>]*>)", re.S)
 _ATTR_VAL = re.compile(r'(=\s*")([^"]*)(")')
 
 
+def _redact_attr(case, v: str) -> str:
+    import redaction
+    return redaction.url(case, case.redact_output(v))
+
+
 def redact_html(case, html: str) -> str:
     """Redact the text nodes and attribute values of a page (personal phone numbers, emails, home addresses,
     protected names); tags are kept so the page still parses the same way. Script bodies (not JSON-LD) are emptied."""
@@ -394,7 +399,7 @@ def redact_html(case, html: str) -> str:
     out = []
     for i, seg in enumerate(_TAG_OR_TEXT.split(html)):
         if i % 2:  # a tag or comment
-            out.append(_ATTR_VAL.sub(lambda m: m.group(1) + case.redact_output(m.group(2)) + m.group(3), seg)
+            out.append(_ATTR_VAL.sub(lambda m: m.group(1) + _redact_attr(case, m.group(2)) + m.group(3), seg)
                        if not seg.startswith("<!--") else "<!-- -->")
         elif seg.strip():
             out.append(case.clean(seg))
@@ -449,6 +454,15 @@ class Fetcher:
         # refusal, in order, so tools/check_watts.py --replay sees exactly what the live run saw
         self.tape = False
         self.before_request = None   # replay hook: (url, purpose) -> raises FetchRefused where the live run was refused
+        # v2 (R1/R5): phase deadline, fail-fast on refusals, a prefetch memo filled by parallel readers, and parsing
+        # of the RECORDED (redacted) answer so a live run and its replay read exactly the same bytes
+        self._host_locks: dict[str, threading.Lock] = {}
+        self.deadline: float | None = None    # time.monotonic() after which no new request is made
+        self.fast_fail = False                # True: a 429/403/challenge marks the host unavailable at once
+        self.parse_recorded = False
+        self.memo: dict[str, tuple] = {}      # url -> (status, ctype, body, final) from prefetch()
+        self._tl = threading.local()          # a per-thread deadline (discovery producers keep their own)
+        self.memo_hits = 0
 
     # ---------------------------------------------------------------- replay tape
     def start_tape(self):
@@ -461,6 +475,22 @@ class Fetcher:
         idx.write_text("", encoding="utf-8")
         self.tape = True
 
+    def recorded_form(self, body: bytes, ctype: str) -> tuple[bytes | None, str]:
+        """The redacted form of an answer, as the tape and the page cache keep it: PDF -> its text layer, HTML ->
+        redacted HTML, text/JSON -> redacted text; images and other binaries -> (None, ctype)."""
+        low = (ctype or "").lower()
+        if ctype == PDF_TEXT_CTYPE:
+            return body, ctype
+        if "pdf" in low or body[:5] == b"%PDF-":
+            return self.case.clean(pdf_text(body)).encode("utf-8"), PDF_TEXT_CTYPE
+        if low.startswith("image/"):
+            return None, ctype
+        if "html" in low or body[:200].lstrip().lower().startswith((b"<!doctype html", b"<html")):
+            return redact_html(self.case, body.decode(_charset(ctype), errors="replace")).encode("utf-8"), ctype
+        if any(x in low for x in ("json", "xml", "text", "javascript")) or not low:
+            return self.case.clean(body.decode(_charset(ctype), errors="replace")).encode("utf-8"), ctype
+        return None, ctype
+
     def _tape(self, url: str, **entry):
         if not self.tape:
             return
@@ -471,15 +501,13 @@ class Fetcher:
         if body:
             sha = hashlib.sha256(body).hexdigest()
             low = ctype.lower()
-            out, kind = None, ""
-            if "pdf" in low or body[:5] == b"%PDF-":
-                out, entry["ctype"] = self.case.clean(pdf_text(body)).encode("utf-8"), PDF_TEXT_CTYPE
-            elif low.startswith("image/"):
+            out = None
+            if low.startswith("image/"):
                 entry["media"] = f"media/{sha[:16]}"  # collect_photos keeps the image there; never copied here
-            elif "html" in low or body[:200].lstrip().lower().startswith((b"<!doctype html", b"<html")):
-                out = redact_html(self.case, body.decode(_charset(ctype), errors="replace")).encode("utf-8")
-            elif any(x in low for x in ("json", "xml", "text", "javascript")) or not low:
-                out = self.case.clean(body.decode(_charset(ctype), errors="replace")).encode("utf-8")
+            else:
+                out, ct2 = self.recorded_form(body, ctype)
+                if ct2 != ctype:
+                    entry["ctype"] = ct2
             if out is not None:
                 name = f"{sha[:16]}.gz"
                 if not (d / name).exists():
@@ -489,13 +517,20 @@ class Fetcher:
 
     # ---------------------------------------------------------------- logging
     def log(self, method, url, status, nbytes=0, sha="", note=""):
+        tally = getattr(self._tl, "tally", None)  # per-thread answer count (a discovery producer's report)
+        if tally is not None:
+            tally["answered" if isinstance(status, int) and status < 400 else "failed"] += 1
         safe_append(self.log_path, "\t".join(str(x) for x in
                     (now_iso(), method, status, nbytes, sha[:16], url, note.replace("\t", " "))))
 
     # ---------------------------------------------------------------- politeness
     def _wait(self, host: str):
+        """Per-host spacing (R1, v2): one lock PER HOST, so a slow or rate-limited host never holds up the others
+        (the old single lock made every thread wait for the slowest host)."""
         gap = HOST_INTERVALS.get(host, config.DEFAULT_MIN_INTERVAL)
         with self._lock:
+            hl = self._host_locks.setdefault(host, threading.Lock())
+        with hl:
             last = self._last.get(host, 0.0)
             delta = time.monotonic() - last
             if delta < gap:
@@ -596,12 +631,18 @@ class Fetcher:
             raise FetchRefused("offline mode")
         if self.before_request is not None:
             self.before_request(url, purpose)
+        dl = self.current_deadline()
+        if dl is not None and url not in self.memo and time.monotonic() > dl:
+            self.log("GET", url, "SKIP", 0, "", f"phase time budget used {purpose}")
+            self._tape(url, refused="deadline")
+            raise FetchRefused("the phase's time budget is used")
         if not self.robots_allows(url):
             unreachable = self._robots.get(f"{urllib.parse.urlparse(url).scheme}://{urllib.parse.urlparse(url).netloc}", 0) is None
             self.log("GET", url, "ROBOTS", 0, "", ("host unreachable / robots.txt unavailable, not fetched "
                                                    if unreachable else "disallowed by robots.txt ") + purpose)
             self._tape(url, refused="robots")
-            raise FetchRefused(f"robots.txt disallows {url}")
+            raise FetchRefused(f"host unreachable (robots.txt could not be read): {url}" if unreachable
+                               else f"robots.txt disallows {url}")
         host = urllib.parse.urlparse(url).hostname or ""
         cdx = "web.archive.org/cdx/" in url
         if cdx:
@@ -625,10 +666,18 @@ class Fetcher:
             raise FetchRefused(f"{host} is unavailable for now (rate-limited)")
         attempt = 0
         while True:
-            self._wait(host)
+            memo = self.memo.pop(url, None)
+            if memo is None:
+                self._wait(host)
             try:
-                status, ctype, body, final = (self._raw_get(url, headers, timeout=20) if cdx
-                                              else self._raw_get(url, headers))
+                if memo is not None:  # read in parallel by prefetch(): logged and taped now, in analysis order
+                    if isinstance(memo, BaseException):
+                        raise memo
+                    status, ctype, body, final = memo
+                    self.memo_hits += 1
+                else:
+                    status, ctype, body, final = (self._raw_get(url, headers, timeout=20) if cdx
+                                                  else self._raw_get(url, headers))
             except Exception as e:
                 self.log("GET", url, "ERR", 0, "", f"{type(e).__name__}: {e} {purpose}")
                 self._tape(url, error=f"{type(e).__name__}: {e}"[:300])
@@ -646,6 +695,13 @@ class Fetcher:
             self.count += 1
             throttled = is_challenge(status, body, host)
             limit = max(retries, 3) if throttled and retries > 0 else retries  # retries=0 (probes): no waiting
+            if self.fast_fail and (throttled or status in (401, 403, 429)):
+                limit = 0  # v2: never wait on a refusing host; it is skipped and the run moves on
+                browser = bool(headers and "Mozilla" in (headers.get("User-Agent") or ""))
+                # a plain 403 leaves room for the caller's single browser-like retry (no wait); a 401, a 429, or a
+                # 403 to that retry marks the host unavailable for the rest of the run
+                if not throttled and (status != 403 or browser):
+                    self.mark_unavailable(host, status, purpose, note=f"refused (HTTP {status}); skipped for the run")
             if (throttled or status in (502, 503, 504)) and attempt < limit:
                 attempt += 1
                 wait = self._backoff(attempt, self.last_headers.get("Retry-After"))
@@ -671,6 +727,11 @@ class Fetcher:
                 raise
         if status >= 400:
             return resp
+        if self.parse_recorded:  # R5: parse what the tape keeps, so live == replay byte for byte
+            rec, ct2 = self.recorded_form(body, ctype)
+            if rec is not None:
+                body, ctype = rec, ct2
+                resp = Response(final, status, ctype, body)
         replayed_pdf = ctype == PDF_TEXT_CTYPE  # a replay tape's PDF: the text layer the live run read
         is_pdf = replayed_pdf or "pdf" in ctype.lower() or body[:5] == b"%PDF-"
         is_html = not is_pdf and ("html" in ctype or body[:200].lstrip().lower().startswith((b"<!doctype html", b"<html")))
@@ -698,6 +759,43 @@ class Fetcher:
             if is_html:
                 resp.raw["html_file"] = self.store_html(sha, decoded)
         return resp
+
+    def thread_deadline(self, t: float | None) -> None:
+        """Give the calling thread its own deadline (a discovery producer that overruns stays refused even after the
+        run's deadline moves on to the read phase)."""
+        self._tl.deadline = t
+
+    def current_deadline(self) -> float | None:
+        t = getattr(self._tl, "deadline", None)
+        return t if t is not None else self.deadline
+
+    def prefetch(self, url: str, purpose: str = "") -> int:
+        """Fetch one page into the memo (parallel read lanes). Guardrails, robots.txt, per-host spacing, cooling
+        and the deadline apply; nothing is parsed, logged as a page or taped here: get() does that later, in a
+        fixed order, so the run stays deterministic. Returns the HTTP status (0 = not fetched)."""
+        try:
+            check_url(url)
+        except GuardrailError:
+            return 0
+        dl = self.current_deadline()
+        if self.offline or (dl is not None and time.monotonic() > dl):
+            return 0
+        if url in self.memo or not self.robots_allows(url):
+            return 0
+        host = urllib.parse.urlparse(url).hostname or ""
+        if self.cooling(host):
+            return 0
+        self._wait(host)
+        try:
+            res = self._raw_get(url)
+        except Exception as e:  # kept: get() raises it in order, exactly as a live fetch would
+            self.memo[url] = e
+            return 0
+        self.memo[url] = res
+        if self.fast_fail and (is_challenge(res[0], res[2], host) or res[0] in (401, 429)):
+            # (a 403 is not marked here: the analysis may still make its one browser-like retry, as get() allows)
+            self.mark_unavailable(host, res[0], purpose, note=f"refused (HTTP {res[0]}); skipped for the run")
+        return res[0]
 
     def store_html(self, sha: str, html: str) -> str:
         """A redacted, compressed copy of the page's HTML (script bodies emptied), so a live case can be replayed

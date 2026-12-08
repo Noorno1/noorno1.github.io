@@ -31,7 +31,7 @@ EVIDENCE_BLOCKED = set(MUGSHOT_AGGREGATORS) | {
 PACER_RE = re.compile(r"(?i)(^|\.)(ecf|pacer|pcl)\.[a-z.]*uscourts\.gov$|(^|\.)pacer\.gov$")
 IMAGE_SEARCH_PATH_RE = re.compile(r"(?i)searchbyimage|/imghp|reverse[-_]?image|/images/search\?.*rpt=imageview|"
                                   r"face[-_]?search|/upload[-_]?face")
-ALLOWED_ROLES = {"crime": {"charged", "convicted", "official", "public-figure"},
+ALLOWED_ROLES = {"crime": {"charged", "convicted", "subject", "official", "public-figure"},
                  "client-research": {"official", "public-figure"}}
 # a file is downloaded only with one of these licences and one of these record statuses
 FETCH_LICENCES = {"public-domain", "us-gov-work", "cc-by", "cc-by-sa", "cc0"}

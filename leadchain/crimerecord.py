@@ -585,20 +585,38 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
     # pages saved before the case facts were known are checked again with them (Wikipedia seeds court, judge,
     # case number, facility, custody state and sentence); a page that becomes a match gives its events and facts
     clock.mark("pages")
+    second_hop(case, f, llm, rec.lead_id, stats, clock)
+    stats["pages"] = fetched
+    clock.mark("corroboration and late facts")
+    sheet = write_sheet(case, llm)
+    clock.mark("record sheet")
+    stats["timings"] = clock.finish()
+    stats["sheet"] = str(sheet)
+    stats["suggested_role"] = suggest_role(case)
+    return stats
+
+
+def second_hop(case, f, llm, rec_id: str, stats: dict, clock=None) -> dict:
+    """After the pages are read: re-check identity with the learned facts, learn what verified pages agree on, then
+    the custody (BOP, state DOC) and court-document steps that need those facts, then corroboration. Shared by the
+    record lookup and the v2 pipeline."""
+    import discover
+    mark = clock.mark if clock is not None else (lambda *_a, **_k: None)
+    stats.setdefault("agreed_facts", {})
     stats["reassessed"] = refresh_identity(case, f)
     # F1 (retest 5): facts that independent verified news pages agree on (the case number, the facility) are learned
     # BEFORE the docket and DOC steps, which need them
     stats["agreed_facts"] = agreement_round(case, f)
-    clock.mark("identity and agreement")
-    stats["bop"] = len(bop_inmate(case, f, rec.lead_id))
-    links = discover.custody_links(case, rec.lead_id)
+    mark("identity and agreement")
+    stats["bop"] = len(bop_inmate(case, f, rec_id))
+    links = discover.custody_links(case, rec_id)
     steps = case.meta.get("steps") or {}
     stats["custody"] = {"states_searched": steps.get("doc_lookup", []), "links_added": len(links),
-                        "detail_pages": doc_detail_pages(case, f, llm, rec.lead_id)}
-    clock.mark("custody (BOP, DOC)")
-    links = discover.court_docket(case, rec.lead_id)
-    docs = docket_documents(case, f, llm, rec.lead_id)
-    clock.mark("court documents")
+                        "detail_pages": doc_detail_pages(case, f, llm, rec_id)}
+    mark("custody (BOP, DOC)")
+    links = discover.court_docket(case, rec_id)
+    docs = docket_documents(case, f, llm, rec_id)
+    mark("court documents")
     steps = case.meta.get("steps") or {}
     stats["docket"] = {**(steps.get("court_docket") or {}), "links_added": len(links), "documents_read": docs["read"]}
     stats["reassessed"] += refresh_identity(case, f)
@@ -611,13 +629,13 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
     if late:
         for k, v in late.items():
             stats["agreed_facts"].setdefault(k, []).extend(v)
-        discover.custody_links(case, rec.lead_id)
+        discover.custody_links(case, rec_id)
         if late.get("doc_numbers") or late.get("custody_state"):
-            stats["custody"]["detail_pages_late"] = doc_detail_pages(case, f, llm, rec.lead_id)
+            stats["custody"]["detail_pages_late"] = doc_detail_pages(case, f, llm, rec_id)
         n_before = len(case.leads)
-        discover.court_docket(case, rec.lead_id)
+        discover.court_docket(case, rec_id)
         if late.get("case_numbers"):
-            docket_documents(case, f, llm, rec.lead_id)
+            docket_documents(case, f, llm, rec_id)
             refresh_identity(case, f)
         steps = case.meta.get("steps") or {}
         stats["docket"].update({**(steps.get("court_docket") or {}), "links_added": stats["docket"]["links_added"]
@@ -625,13 +643,6 @@ def run(case, f: Fetcher, llm, parent_id: str | None = None, budget: int = 40) -
         stats["custody"]["states_searched"] = steps.get("doc_lookup", [])
         stats["corroborated"] += corroborate_all(case)
         case.recompute_statuses()
-    stats["pages"] = fetched
-    clock.mark("corroboration and late facts")
-    sheet = write_sheet(case, llm)
-    clock.mark("record sheet")
-    stats["timings"] = clock.finish()
-    stats["sheet"] = str(sheet)
-    stats["suggested_role"] = suggest_role(case)
     return stats
 
 

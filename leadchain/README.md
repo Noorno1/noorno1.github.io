@@ -351,6 +351,30 @@ open cases/christopher-watts-record/EVIDENCE.md
 
 `check_watts.py` fails on a wrong-person record (such as BOP 77281-510), an unlabelled namesake, a wrong event label or date, a missing key fact, a skipped DOC or docket step, fewer than 95% of verified leads correct, or a redaction leak. `--structure-only` runs only the structural checks. See `CHANGELOG.md`.
 
+## v2: one bounded run (`./lc run`)
+
+The design is in `DESIGN.md`. One case at a time, in under 20 minutes:
+
+```sh
+./lc run --name "Christopher Watts" --profile crime --alias "Chris Watts" --dob 1985-05-16 --location "Frederick, Colorado"
+./lc run --name "Dalia Dippolito" --profile crime --location "Boynton Beach, Florida"
+./lc run --name "Bryan Kohberger" --profile crime --location "Moscow, Idaho"
+./lc run --name "Mahaveer Mehta" --profile sales-prospect --company "Dr Mahaveer Mehta Medical Center" \
+         --domain <the clinic's website> --location "Dubai, UAE"
+./lc run --name "Scott Peterson" --profile crime --location "Modesto, California"      # held-out case
+./lc replay <slug>                                    # live vs replay verified sets; exit 5 if they differ
+```
+
+Options:
+- `--role subject|charged|convicted`: the default is `subject`; the role is inferred from verified sources when
+  they show it.
+- `--maiden` / `--married`: family names.
+- `--protect "victim:Full Name"`: stored as hashes only.
+- `--minutes 18` (the default), `--no-llm`, `--refresh`.
+
+Exit codes: 0 ok, 2 under 50% of the critical facts verified, 3 a protected name on disk, 5 replay differs.
+The files are listed in DESIGN.md §5.
+
 ## Usefulness bench (on the Mac)
 
 The four bench commands are in `~/HermesOps/proof/leadchain-usefulness-bench/USEFULNESS-RUBRIC.md`, and an

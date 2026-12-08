@@ -115,4 +115,8 @@ PROSPECT_TIME_LIMIT = int(_get("time", "prospect_s", "LEADCHAIN_PROSPECT_TIME_LI
 # and only after robin_safe/prove_isolation.py passes. Its leads are T4, needs-public-confirm, never verified.
 DARKWEB_ENABLED = str(_get("darkweb", "enabled", "LEADCHAIN_DARKWEB", "false")).strip().lower() in ("1", "true", "yes")
 ROBIN_SAFE_DIR = ROBIN_DIR  # the robin-safe compose lives with Robin (~/HermesOps/tools/robin)
+# R6 (v2): the compose file and service LeadChain runs. Shipped as docker-compose.robin-safe.yml so it never collides
+# with Robin's own docker-compose.yml (retest 6: the run looked for service robin-safe in Robin's file)
+ROBIN_COMPOSE_NAMES = ("docker-compose.robin-safe.yml", "docker-compose.yml", "compose.yaml", "compose.yml")
+ROBIN_SERVICE = os.environ.get("LEADCHAIN_ROBIN_SERVICE", "robin-safe")
 DARKWEB_LLM_URL = "http://host.docker.internal:8766/v1"  # the local Qwen, seen from inside the container

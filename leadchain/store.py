@@ -85,13 +85,28 @@ def backup(path: Path) -> Path | None:
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
     dest = path.with_name(f"{path.name}.bak-{stamp}")
     if not dest.exists():
-        shutil.copy2(path, dest)
+        import redaction
+        case = redaction.case_for(path)
+        if case is not None and path.suffix.lower() not in redaction.BINARY_SUFFIXES and path.suffix != ".gz":
+            # R4 (v2): a backup inside a case folder is redacted too (an older copy may predate a learned name)
+            dest.write_text(redaction.text(case, path.read_text(encoding="utf-8", errors="replace")),
+                            encoding="utf-8")
+        else:
+            shutil.copy2(path, dest)
     return dest
+
+
+def _through_redactor(path: Path, text: str) -> str:
+    """R4 (v2): every text written inside a case folder passes the one redaction layer (redaction.py)."""
+    import redaction
+    case = redaction.case_for(path)
+    return redaction.text(case, text) if case is not None else text
 
 
 def safe_write(path: Path, text: str) -> Path:
     path = check_path(path, write=True)
     path.parent.mkdir(parents=True, exist_ok=True)
+    text = _through_redactor(path, text)
     if path.exists():
         if path.read_text(encoding="utf-8", errors="replace") == text:
             return path
@@ -105,6 +120,7 @@ def safe_write(path: Path, text: str) -> Path:
 def safe_append(path: Path, line: str) -> None:
     path = check_path(path, write=True)
     path.parent.mkdir(parents=True, exist_ok=True)
+    line = _through_redactor(path, line)
     with path.open("a", encoding="utf-8") as fh:
         fh.write(line if line.endswith("\n") else line + "\n")
 
@@ -156,6 +172,8 @@ class Case:
         if not self.meta_path.exists():
             raise FileNotFoundError(f"no case '{slug}' at {self.dir} (run new-case first)")
         self.meta = json.loads(self.meta_path.read_text())
+        if self.meta.get("layout") == "v2":  # v2: evidence.csv is the brief's evidence list; the page ledger moves
+            self.evidence_path = self.raw_dir / "evidence-ledger.csv"
         # A1 (retest 4): an older version could put the subject's own surname on the redact list ("Watts" ->
         # "[victim]"). Such entries are removed; the case is marked so the lookup can start it again cleanly.
         if self.meta.get("redact_hashes"):
@@ -164,6 +182,9 @@ class Case:
                                             [self.meta["subject"]["name"]] + list(self.meta["subject"].get("aliases", [])))
             if removed:
                 self.meta["subject_redaction_damage"] = self.meta.get("subject_redaction_damage", 0) + removed
+        self._hash_protected()  # R4 (v2): an older case.json may hold protected names in clear: hashed now
+        import redaction
+        redaction.register(self)
         self.leads: dict[str, Lead] = {}
         self.evidence: list[Evidence] = []
         self._load()
@@ -224,8 +245,13 @@ class Case:
                     row["depth"] = int(row.get("depth") or 0)
                     lead = Lead(**{k: row.get(k, "") for k in LEAD_COLUMNS})
                     self.leads[lead.lead_id] = lead
-        if self.evidence_path.exists():
-            with self.evidence_path.open(newline="", encoding="utf-8") as fh:
+        src = self.evidence_path
+        if not src.exists() and self.meta.get("layout") == "v2":  # a case switched to v2: read the old ledger once
+            old = self.dir / "evidence.csv"
+            if old.exists() and old.read_text(encoding="utf-8").startswith(",".join(EVIDENCE_COLUMNS)):
+                src = old
+        if src.exists():
+            with src.open(newline="", encoding="utf-8") as fh:
                 for row in csv.DictReader(fh):
                     self.evidence.append(Evidence(**{k: row.get(k, "") for k in EVIDENCE_COLUMNS}))
 
@@ -241,6 +267,11 @@ class Case:
         if recompute:
             self.recompute_statuses()
         self._seal_rejected()
+        if self.meta.get("redact_hashes"):  # the subject is never protected: remembered as damage (retest 4, A1)
+            import protect
+            removed = protect.purge_subject(self.meta["redact_hashes"], self.subject_names())
+            if removed:
+                self.meta["subject_redaction_damage"] = self.meta.get("subject_redaction_damage", 0) + removed
         if self.meta.get("redact_hashes"):  # names found on later pages: redact them in earlier leads too
             for lead in self.leads.values():
                 lead.summary, lead.notes = self.redact_output(lead.summary), self.redact_output(lead.notes)
@@ -253,6 +284,7 @@ class Case:
             rows.append(d)
         safe_write(self.leads_path, self._csv(LEAD_COLUMNS, rows))
         safe_write(self.evidence_path, self._csv(EVIDENCE_COLUMNS, [asdict(e) for e in self.evidence]))
+        self._hash_protected()
         safe_write(self.meta_path, json.dumps(self.meta, indent=2))
 
     def reset_for_rerun(self, reason: str) -> Path:
@@ -310,6 +342,35 @@ class Case:
             for e in self.evidence_for(lead.lead_id):
                 e.quote = f"[withheld: rejected namesake, ref {ref}]"
 
+    def seal_namesake_urls(self) -> list[dict]:
+        """v2: a rejected namesake is never listed. Its address (whose slug often carries the other person's details)
+        is replaced by sealed:<hash> in the lead and its evidence rows; the hash is remembered so the same address
+        found again maps to this one sealed record. Returns [{ref, url_sha256, domain, reason}] for sealed.jsonl.
+        (The redacted page itself stays in raw/tape/, the run's replay record, which is never published.)"""
+        import hashlib
+        import identity
+        sealed = self.meta.setdefault("sealed_urls", {})
+        out = []
+        for l in sorted(self.leads.values(), key=lambda l: l.lead_id):
+            if l.status != "not-subject":
+                continue
+            if l.source_url.startswith("http"):
+                h = hashlib.sha256(l.source_url.encode()).hexdigest()
+                sealed.setdefault(h, l.lead_id)
+                dom = registered_domain(l.source_url)
+                for e in self.evidence_for(l.lead_id):
+                    e.url = f"sealed:{h[:16]}"
+                l.source_url = f"sealed:{h[:16]}"
+                l.notes = (l.notes or "") + f"; domain={dom}"
+            m = re.search(r"sealed=([0-9a-f]+)", l.notes or "")
+            d = re.search(r"domain=([^;]+)", l.notes or "")
+            h16 = l.source_url.split(":", 1)[1] if l.source_url.startswith("sealed:") else ""
+            out.append({"lead_id": l.lead_id, "ref": m.group(1) if m else "", "url_sha256_16": h16,
+                        "domain": d.group(1).strip() if d else "", "reason":
+                        scrub_reason(identity.rejection_reason(l.notes)) or "contradiction"})
+        self._dirty = True
+        return out
+
     # -- properties
     @property
     def profile(self) -> str:
@@ -355,7 +416,7 @@ class Case:
         """The one redaction pass every output goes through (report, record sheet, PDF, graph, Obsidian note,
         LLM summary): protected names from the hashed redact list and the add-person list. No address regexes."""
         hashes = self.meta.get("redact_hashes") or {}
-        plain = [p for p in self.protected() if p.get("redact_as")]
+        plain = [p for p in self.protected() if p.get("redact_as") and p.get("name")]
         if not text or not (hashes or plain):
             return text
         import protect
@@ -363,20 +424,62 @@ class Case:
 
     # -- people
     def add_person(self, name: str, role: str, redact_as: str = "", aliases=()):
+        """Officials and public figures are stored by name. A protected person (victim, minor, relative, witness,
+        private) is stored as HASHES only (R4, v2): their name and aliases go on the hashed redact list with the
+        label to show, and case.json keeps {name_hash, role, redact_as}, never the name."""
         from guardrails import PROTECTED_ROLES
-        entry = {"name": name, "role": role, "aliases": list(aliases)}
+        import protect
+        h = protect._h(name)
         self.meta.setdefault("people", [])
-        self.meta["people"] = [p for p in self.meta["people"] if p["name"].lower() != name.lower()]
-        self.meta["people"].append(entry)
+        self.meta["people"] = [p for p in self.meta["people"]
+                               if p.get("name_hash") != h and (p.get("name") or "").lower() != name.lower()]
         if role in PROTECTED_ROLES:
             if not redact_as and role in {"minor", "child"}:
                 redact_as = "[child victim]"
             if not redact_as and role == "relative":
                 redact_as = "[relative]"
-            prot = [p for p in self.meta.get("protected", []) if p["name"].lower() != name.lower()]
-            prot.append({"name": name, "role": role, "redact_as": redact_as})
+            self._hash_person(name, list(aliases), role, redact_as)
+            entry = {"name_hash": h, "alias_hashes": [protect._h(a) for a in aliases], "role": role,
+                     "redact_as": redact_as}
+            self.meta["people"].append(entry)
+            prot = [p for p in self.meta.get("protected", [])
+                    if p.get("name_hash") != h and (p.get("name") or "").lower() != name.lower()]
+            prot.append(dict(entry))
             self.meta["protected"] = prot
+        else:
+            self.meta["people"].append({"name": name, "role": role, "aliases": list(aliases)})
         self._dirty = True
+
+    def _hash_person(self, name: str, aliases: list, role: str, redact_as: str = ""):
+        import protect
+        prole = {"child": "minor", "private": "witness"}.get(role, role)
+        if prole not in protect.LABEL:
+            prole = "witness"
+        for n in [name, *aliases]:
+            protect.remember(self, [(n, prole)])
+            if redact_as:
+                hashes = self.meta.setdefault("redact_hashes", {})
+                for v in protect.variants(n, self.subject_names()):
+                    hashes[protect._h(v)] = redact_as
+
+    def _hash_protected(self):
+        """Protected entries written by an older version with the name in clear: hash them, drop the name."""
+        from guardrails import PROTECTED_ROLES
+        import protect
+        changed = False
+        for key in ("protected", "people"):
+            for p in self.meta.get(key, []) or []:
+                if p.get("name") and (key == "protected" or p.get("role") in PROTECTED_ROLES):
+                    if self.meta.get("subject"):
+                        self._hash_person(p["name"], list(p.get("aliases", []) or []), p.get("role", "witness"),
+                                          p.get("redact_as", ""))
+                    p["name_hash"] = protect._h(p["name"])
+                    p["alias_hashes"] = [protect._h(a) for a in p.get("aliases", []) or []]
+                    p.pop("name", None)
+                    p.pop("aliases", None)
+                    changed = True
+        if changed:
+            self._dirty = True
 
     # -- leads
     def next_id(self) -> str:
@@ -401,6 +504,12 @@ class Case:
             raise ValueError(f"status must be one of {sorted(STATUSES)}")
         summary = self.clean(" ".join(summary.split()), source_url)[:600]
         notes = self.clean(notes, source_url)[:1000]
+        sealed = self.meta.get("sealed_urls") or {}
+        if source_url and sealed:  # v2: a sealed namesake's address comes back: it stays the one sealed record
+            import hashlib
+            sid = sealed.get(hashlib.sha256(source_url.encode()).hexdigest())
+            if sid in self.leads:
+                return self.leads[sid]
         if dedupe:
             ex = self.find(source_url=source_url, summary=summary, type_=type_) if source_url else self.find(summary=summary)
             if ex:

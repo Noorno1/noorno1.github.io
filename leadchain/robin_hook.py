@@ -22,11 +22,10 @@ ENABLED = config.DARKWEB_ENABLED  # off by default; on only via darkweb.enabled 
 
 
 def robin_available() -> bool:
-    """Docker is installed and the robin-safe compose is present at config.ROBIN_DIR."""
+    """Docker is installed and a compose file in config.ROBIN_DIR defines the robin-safe service (R6)."""
     import shutil
-    d = config.ROBIN_DIR
-    return bool(shutil.which("docker")) and d.exists() and any(
-        (d / n).exists() for n in ("docker-compose.yml", "compose.yaml"))
+    import darkweb
+    return bool(shutil.which("docker")) and darkweb.resolve_compose(config.ROBIN_DIR)[0] is not None
 
 
 def import_robin_results(case, jsonl_path: str | Path) -> list:
